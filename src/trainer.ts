@@ -1672,20 +1672,33 @@ function parseFactsJson(raw: string): ReviewFacts | undefined {
 }
 
 /**
+ * Строка маркера: ХОД, ХОД: или **ХОД**. Слово внутри предложения маркером не считается.
+ */
+function markerLine(line: string): boolean {
+  return /^\s*(?:\*\*)?ХОД(?:\*\*)?:?\s*$/.test(line);
+}
+
+/**
  * Отделяет текст разбора от блока хода.
  * Нет маркера или JSON не читается — остаётся весь ответ, ход из него не пишется.
  */
 function splitReview(text: string): { prose: string; facts?: ReviewFacts } {
-  const marker = "\nХОД\n";
-  const at = text.lastIndexOf(marker);
+  const lines = text.split("\n");
+  let at = -1;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (markerLine(lines[index] ?? "")) {
+      at = index;
+      break;
+    }
+  }
   if (at < 0) {
     return { prose: text.trim() };
   }
-  const facts = parseFactsJson(text.slice(at + marker.length));
+  const facts = parseFactsJson(lines.slice(at + 1).join("\n"));
   if (!facts) {
     return { prose: text.trim() };
   }
-  return { prose: text.slice(0, at).trim(), facts };
+  return { prose: lines.slice(0, at).join("\n").trim(), facts };
 }
 
 /** Режет текст на предложения. Короткий обрывок из линии не вырезается. */
