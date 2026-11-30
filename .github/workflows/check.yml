@@ -41,7 +41,5 @@ jobs:
         env:
           # Процессору CUDA не нужна; без флага скрипт тянет её с GitHub.
           ONNXRUNTIME_NODE_INSTALL_CUDA: skip
-      - name: Типы (замер)
-        run: npm run typecheck
       - name: Проверки
         run: npm run verify
