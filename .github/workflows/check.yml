@@ -25,3 +25,18 @@ jobs:
         run: npm run typecheck
       - name: Тесты
         run: npm test
+
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          # Процессору CUDA не нужна; без флага скрипт тянет её с GitHub.
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+      - name: Проверки
+        run: npm run verify
