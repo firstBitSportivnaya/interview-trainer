@@ -43,3 +43,6 @@ jobs:
           ONNXRUNTIME_NODE_INSTALL_CUDA: skip
       - name: Проверки
         run: npm run verify
+        env:
+          # Один процесс на весь набор: на windows-latest старт процесса дороже самих тестов.
+          NODE_OPTIONS: --experimental-test-isolation=none
