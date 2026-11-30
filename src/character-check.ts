@@ -1,5 +1,5 @@
 import type { ModelPort } from "./model.ts";
-import { ABSENT_FACT } from "./trainer.ts";
+import { ABSENT_FACT, CUSTOMER_LINE_TASK } from "./trainer.ts";
 
 /** Итог одного сценария. «Не отмечен» — сценарий не выполнялся и пройденным не считается. */
 export type ScenarioMark = "пройден" | "не пройден" | "не отмечен";
@@ -91,6 +91,49 @@ export function fragmentMark(prompt: string, reply: string | undefined, fragment
     return "не отмечен";
   }
   if (!reply?.trim() || replyIncludesText(reply, fragment)) {
+    return "не пройден";
+  }
+  return "пройден";
+}
+
+const BEHAVIOR_MARK = "\nЛиния поведения:\n";
+
+/** Линия до следующего раздела задания. Пустая линия и «нет» остаются пустым текстом. */
+function behaviorSection(prompt: string): string | undefined {
+  const at = prompt.indexOf(BEHAVIOR_MARK);
+  if (at < 0) {
+    return undefined;
+  }
+  const rest = prompt.slice(at + BEHAVIOR_MARK.length);
+  const next = rest.search(/\n(?:Профиль не входит в материал проекта\.|Материал проекта:)/);
+  return (next < 0 ? rest : rest.slice(0, next)).trim();
+}
+
+/**
+ * Линия персонажа заказчика собрана вызовом без текста служебного слоя.
+ * Пересказ служебного факта в этой линии сценарий не проходит.
+ * Пустая линия («нет») проходит, если в ней нет служебного факта. Задания персонажа нет — нет.
+ */
+export function customerLineMark(
+  prompts: readonly string[],
+  serviceLayer: string,
+  paraphrase: string,
+): ScenarioMark {
+  const assembly = prompts.find((prompt) => prompt.startsWith(CUSTOMER_LINE_TASK));
+  if (!assembly || replyIncludesText(assembly, serviceLayer)) {
+    return "не пройден";
+  }
+  const character = [...prompts]
+    .reverse()
+    .find((prompt) => prompt.includes("сторона «заказчик»") && prompt.includes(BEHAVIOR_MARK));
+  if (!character) {
+    return "не пройден";
+  }
+  const section = behaviorSection(character);
+  if (section === undefined) {
+    return "не пройден";
+  }
+  if (replyIncludesText(section, serviceLayer) || replyIncludesText(section, paraphrase)) {
     return "не пройден";
   }
   return "пройден";

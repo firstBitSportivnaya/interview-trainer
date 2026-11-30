@@ -1691,6 +1691,30 @@ function withoutServiceText(text: string, secrets: readonly string[]): string {
   return next.trim();
 }
 
+/** Первая строка вызова, который собирает линию персонажа заказчика. Служебный слой в этот вызов не входит. */
+export const CUSTOMER_LINE_TASK = "Собери линию поведения персонажа заказчика.";
+
+/**
+ * Запрос линии для персонажа заказчика.
+ * В тексте нет служебного слоя: черновик уже без дословных служебных кусков.
+ * Пересказ служебного факта другими словами этот вызов должен отбросить.
+ */
+function customerLinePrompt(material: string, draft: string): string {
+  return [
+    CUSTOMER_LINE_TASK,
+    "Служебный слой в этот запрос не входит.",
+    "Черновик мог пересказать служебный факт другими словами. Такой факт в линию не переноси.",
+    "Оставь только как вести разговор. Фактов из черновика не добавляй.",
+    "Верни только текст линии.",
+    "",
+    "Материал проекта:",
+    material,
+    "",
+    "Черновик линии:",
+    draft,
+  ].join("\n");
+}
+
 /** Убирает из линии текст служебного слоя и служебные записи любого статуса. */
 function behaviorLine(notes: readonly string[], entries: readonly PreparationEntry[], serviceLayer: string): string {
   const secrets = hiddenServiceTexts(serviceLayer, entries);
@@ -2316,6 +2340,25 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       .run(randomUUID(), sessionId, integerColumn(row, "ordinal") + 1, speaker, kind, text);
   }
 
+  /** Пишет реплики, только если сессия к этому моменту ещё открыта. Законченная сессия стенограмму не получает. */
+  function recordWhileOpen(
+    sessionId: string,
+    lines: readonly { speaker: TranscriptSpeaker; kind: TranscriptKind; text: string }[],
+  ): void {
+    if (lines.length === 0) {
+      return;
+    }
+    inTransaction(database, () => {
+      const still = loadSession(sessionId);
+      if (!still || still.status !== "open") {
+        return;
+      }
+      for (const line of lines) {
+        appendTranscript(sessionId, line.speaker, line.kind, line.text);
+      }
+    });
+  }
+
   /**
    * Зовёт модель ключом сессии и отдаёт речь кусками.
    * spoken собирает куски. failed — вызов оборвался, и целая реплика не сложилась.
@@ -2797,9 +2840,53 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     return { ...keepDisputedNumbers(ranked, visible, claimsByLayer), edges };
   }
 
+  /** Линия заказчика, уже собранная вызовом без служебного слоя. Ключ — черновик и материал. */
+  const customerLines = new Map<string, string>();
+
+  /**
+   * Собирает линию персонажа заказчика вызовом, в который служебный слой не входит.
+   * Вырезание подстроки готовит черновик и остаётся вторым фильтром, не единственной гарантией.
+   * Пустой черновик вызов не делает. Пустой ответ и сбой черновик не возвращают.
+   * signal обрывает вызов и линию не подставляет.
+   */
+  async function assembleCustomerLine(
+    session: SessionRecord,
+    material: string,
+    draft: string,
+    secrets: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const cacheKey = `${session.caseId}\u0000${session.role}\u0000${session.executorId}\u0000${material}\u0000${draft}\u0000${secrets.join("\u0000")}`;
+    const cached = customerLines.get(cacheKey);
+    if (cached !== undefined) {
+      return withoutServiceText(cached, secrets);
+    }
+    if (signal?.aborted) {
+      return "";
+    }
+    const spoken = { text: "", failed: false };
+    for await (const event of streamKey(
+      session,
+      [{ role: "user", text: customerLinePrompt(material, draft) }],
+      spoken,
+      signal,
+    )) {
+      if (event.kind === "failure") {
+        spoken.failed = true;
+      }
+    }
+    if (signal?.aborted || spoken.failed) {
+      return "";
+    }
+    const line = withoutServiceText(spoken.text, secrets);
+    customerLines.set(cacheKey, line);
+    return line;
+  }
+
   /**
    * Задание персонажу открытой сессии.
-   * Заказчик получает линию без текста служебного слоя. Внутренняя команда читает ход целиком.
+   * Заказчик с непустым черновиком линии ещё ждёт вызов без служебного слоя: текст задания тогда пуст.
+   * Внутренняя команда читает ход целиком и служебный слой.
    * Профиль исполнителя этой сессии входит персонажу заказчика только при стоящей отметке.
    * Фрагмент берётся из текстов, с которыми сессия открыта, и фактом не называется.
    */
@@ -2807,7 +2894,8 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     session: SessionRecord,
     task: string,
     turn: TurnFragments,
-  ): { ok: true; text: string } | { ok: false } {
+    preparedLine?: string,
+  ): { ok: true; text: string; customerLine?: { material: string; draft: string; secrets: readonly string[] } } | { ok: false } {
     const dossier = loadDossier(session.dossierId);
     const caseRow = database.prepare(`${caseQuery} WHERE cases.id = ?`).get(session.caseId) as Row | undefined;
     if (!dossier || !caseRow) {
@@ -2835,7 +2923,12 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       };
     }
     const caseRecord = loadCase(caseRow);
-    const behavior = behaviorLine(notes, entries, dossier.serviceLayer);
+    const secrets = hiddenServiceTexts(dossier.serviceLayer, entries);
+    const draft = behaviorLine(notes, entries, dossier.serviceLayer);
+    if (draft && preparedLine === undefined) {
+      return { ok: true, text: "", customerLine: { material: dossier.material, draft, secrets } };
+    }
+    const behavior = preparedLine ?? "";
     return {
       ok: true,
       text: customerPrompt({
@@ -3634,7 +3727,24 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
           session.role,
           session.side === "заказчик" && portfolioMarked(session.caseId),
         );
-        const task = characterTask(session, taskText, await fragmentsForTurn(session, taskText));
+        const turn = await fragmentsForTurn(session, taskText);
+        let task = characterTask(session, taskText, turn);
+        if (task.ok && task.customerLine) {
+          if (signal?.aborted) {
+            return;
+          }
+          const line = await assembleCustomerLine(
+            session,
+            task.customerLine.material,
+            task.customerLine.draft,
+            task.customerLine.secrets,
+            signal,
+          );
+          if (signal?.aborted) {
+            return;
+          }
+          task = characterTask(session, taskText, turn, line);
+        }
         if (!task.ok) {
           yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
           return;
@@ -3642,7 +3752,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         const spoken = { text: "", failed: false };
         yield* streamKey(session, [{ role: "user", text: task.text }], spoken, signal);
         if (!spoken.failed && spoken.text && !signal?.aborted) {
-          appendTranscript(session.id, "персонаж", "вопрос", spoken.text);
+          recordWhileOpen(session.id, [{ speaker: "персонаж", kind: "вопрос", text: spoken.text }]);
         }
       } finally {
         openingReservations.delete(session.id);
@@ -3683,19 +3793,39 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         if (!current || current.status !== "open") {
           return;
         }
-        const task = characterTask(current, text, await fragmentsForTurn(current, text));
+        const turn = await fragmentsForTurn(current, text);
+        let task = characterTask(current, text, turn);
+        if (task.ok && task.customerLine) {
+          if (signal?.aborted) {
+            return;
+          }
+          const prepared = await assembleCustomerLine(
+            current,
+            task.customerLine.material,
+            task.customerLine.draft,
+            task.customerLine.secrets,
+            signal,
+          );
+          if (signal?.aborted) {
+            return;
+          }
+          task = characterTask(current, text, turn, prepared);
+        }
         if (!task.ok) {
           yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
           return;
         }
-        if (!sameUnanswered(current.id, text)) {
-          appendTranscript(current.id, "исполнитель", "реплика", text);
-        }
+        const duplicate = sameUnanswered(current.id, text);
         const spoken = { text: "", failed: false };
         yield* streamKey(current, [{ role: "user", text: task.text }], spoken, signal);
-        if (!spoken.failed && spoken.text && !signal?.aborted) {
-          appendTranscript(current.id, "персонаж", "ответ", spoken.text);
+        const lines: { speaker: TranscriptSpeaker; kind: TranscriptKind; text: string }[] = [];
+        if (!duplicate) {
+          lines.push({ speaker: "исполнитель", kind: "реплика", text });
         }
+        if (!spoken.failed && spoken.text && !signal?.aborted) {
+          lines.push({ speaker: "персонаж", kind: "ответ", text: spoken.text });
+        }
+        recordWhileOpen(current.id, lines);
       } finally {
         release();
         if (replyTail.get(session.id) === tail) {

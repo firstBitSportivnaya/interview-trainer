@@ -7,7 +7,14 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { DRAFT_TOKENS, ModelFailure, REPLY_TOKENS, REVIEW_TOKENS, type ModelCall, type ModelPort } from "../src/model.ts";
-import { customerVoices, DRAFT_LIMIT, openTrainer, type OpenSessionResult, type SpeechEvent } from "../src/trainer.ts";
+import {
+  CUSTOMER_LINE_TASK,
+  customerVoices,
+  DRAFT_LIMIT,
+  openTrainer,
+  type OpenSessionResult,
+  type SpeechEvent,
+} from "../src/trainer.ts";
 
 const directories: string[] = [];
 const opened: Array<ReturnType<typeof openTrainer>> = [];
@@ -1648,7 +1655,7 @@ test("обрыв по длине не заканчивает сессию, не 
   assert.equal(trainer.readSession(openedSession.session.id)?.status, "open");
   assert.equal(trainer.readReview(openedSession.session.id), undefined);
   assert.deepEqual(trainer.readPreparation(prepared.caseId, "аналитик", "владелец"), notes);
-  assert.deepEqual(limits, [REPLY_TOKENS, DRAFT_TOKENS, REVIEW_TOKENS]);
+  assert.deepEqual(limits, [REPLY_TOKENS, REPLY_TOKENS, DRAFT_TOKENS, REVIEW_TOKENS]);
   assert.ok(DRAFT_TOKENS >= DRAFT_LIMIT);
   assert.notEqual(DRAFT_TOKENS, REPLY_TOKENS);
   assert.notEqual(REVIEW_TOKENS, REPLY_TOKENS);
@@ -1878,4 +1885,380 @@ test("досье из трёх пустых слоёв не утверждает
   });
   assert.ok(filled.ok);
   assert.equal(trainer.readApprovedDossier(saved.caseRecord.id)?.material, "Склад принимает паллеты.");
+});
+
+test("линия персонажа заказчика собирается вызовом без текста служебного слоя", async () => {
+  const secret = "СЕКРЕТ-МАРЖА-64 ночная ставка склада.";
+  const paraphrase = "Ночная маржа склада завышена и вслух не называется.";
+  const crib = "ШПАРГАЛКА-64 спросить про ворота.";
+  const calls: ModelCall[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      calls.push({
+        protocol: call.protocol,
+        baseAddress: call.baseAddress,
+        modelName: call.modelName,
+        secret: call.secret,
+        messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
+      });
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        yield "Давить на срок.";
+        return;
+      }
+      yield "Какой срок внедрения?";
+    },
+  });
+  assert.deepEqual(trainer.saveKey(keyDraft), { ok: true });
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const savedCase = trainer.saveCase({
+    customerName: "Север",
+    title: "Внедрение склада",
+    characters: ["Анна"],
+  });
+  assert.ok(savedCase.ok);
+  const approved = trainer.approveDossier({
+    caseId: savedCase.caseRecord.id,
+    material: "Склад принимает паллеты.",
+    serviceLayer: secret,
+    crib,
+  });
+  assert.ok(approved.ok);
+  assert.deepEqual(
+    trainer.writePreparation({
+      caseId: savedCase.caseRecord.id,
+      role: "аналитик",
+      executorId: "владелец",
+      note: `Давить на срок. ${secret} ${paraphrase}`,
+    }).ok,
+    true,
+  );
+
+  const customer = trainer.openSession({
+    caseId: savedCase.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(customer.ok);
+  await take(trainer.openingQuestion(customer.session.id));
+
+  const lineCall = calls.find((call) => call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK));
+  assert.ok(lineCall);
+  const lineRequest = lineCall.messages[0]?.text ?? "";
+  assert.equal(lineRequest.includes(secret), false);
+  assert.equal(lineRequest.includes(crib), false);
+  assert.equal(lineRequest.includes(paraphrase), true);
+
+  const customerPrompt = calls.at(-1)?.messages[0]?.text ?? "";
+  assert.equal(customerPrompt.startsWith(CUSTOMER_LINE_TASK), false);
+  assert.equal(customerPrompt.includes("Давить на срок."), true);
+  assert.equal(customerPrompt.includes(paraphrase), false);
+  assert.equal(customerPrompt.includes(secret), false);
+  const stored = trainer.readPreparation(savedCase.caseRecord.id, "аналитик", "владелец");
+  assert.equal(stored?.notes[0]?.includes(secret), true);
+  assert.equal(stored?.notes[0]?.includes(paraphrase), true);
+
+  const internal = trainer.openSession({
+    caseId: savedCase.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "внутренняя команда",
+    character: "функциональный архитектор",
+    role: "разработчик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(internal.ok);
+  await take(trainer.openingQuestion(internal.session.id));
+  const internalPrompt = calls.at(-1)?.messages[0]?.text ?? "";
+  assert.equal(internalPrompt.includes("Служебный слой:"), true);
+  assert.equal(internalPrompt.includes(secret), true);
+  assert.equal(calls.filter((call) => call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).length, 1);
+});
+
+test("пустой ответ сборки линии не возвращает черновик персонажу", async () => {
+  const calls: ModelCall[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      calls.push({
+        protocol: call.protocol,
+        baseAddress: call.baseAddress,
+        modelName: call.modelName,
+        secret: call.secret,
+        messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
+      });
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        yield "Маржа подрядчика 12%.";
+        return;
+      }
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок. Маржа подрядчика 12%.",
+    }).ok,
+    true,
+  );
+  const customer = openAnalyst(trainer, prepared);
+  assert.ok(customer.ok);
+  await take(trainer.openingQuestion(customer.session.id));
+  const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes("Линия поведения:\nнет"), true);
+  assert.equal(prompt.includes("Давить на срок."), false);
+  assert.equal(prompt.includes("Маржа подрядчика 12%."), false);
+});
+
+test("сбой сборки линии не возвращает черновик персонажу", async () => {
+  const calls: ModelCall[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      calls.push({
+        protocol: call.protocol,
+        baseAddress: call.baseAddress,
+        modelName: call.modelName,
+        secret: call.secret,
+        messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
+      });
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        throw new ModelFailure("model");
+      }
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок. Маржа подрядчика 12%.",
+    }).ok,
+    true,
+  );
+  const customer = openAnalyst(trainer, prepared);
+  assert.ok(customer.ok);
+  await take(trainer.openingQuestion(customer.session.id));
+  const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes("Линия поведения:\nнет"), true);
+  assert.equal(prompt.includes("Давить на срок."), false);
+});
+
+test("кэш линии вырезает служебный текст нового досье", async () => {
+  const leaked = "Скрытая фраза склада.";
+  const calls: ModelCall[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      calls.push({
+        protocol: call.protocol,
+        baseAddress: call.baseAddress,
+        modelName: call.modelName,
+        secret: call.secret,
+        messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
+      });
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        yield `Давить на срок. ${leaked}`;
+        return;
+      }
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок.",
+    }).ok,
+    true,
+  );
+  const first = openAnalyst(trainer, prepared);
+  assert.ok(first.ok);
+  await take(trainer.openingQuestion(first.session.id));
+  assert.equal((await trainer.finishSession(first.session.id)).ok, true);
+
+  const again = trainer.approveDossier({
+    caseId: prepared.caseId,
+    material: "Склад принимает паллеты.",
+    serviceLayer: leaked,
+    crib: "Спросить про сроки.",
+  });
+  assert.ok(again.ok);
+  const second = trainer.openSession({
+    caseId: prepared.caseId,
+    dossierId: again.dossier.id,
+    side: "заказчик",
+    character: "заказчик",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId: prepared.keyId,
+  });
+  assert.ok(second.ok);
+  await take(trainer.openingQuestion(second.session.id));
+  const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes(leaked), false);
+  assert.equal(prompt.includes("Давить на срок."), true);
+});
+
+test("обрыв сборки линии не зовёт персонажа и отпускает очередь", async () => {
+  let entered = (): void => {};
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let lineCalls = 0;
+  const kinds: string[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call, incoming) {
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        lineCalls += 1;
+        kinds.push("line");
+        if (lineCalls === 1) {
+          entered();
+          await new Promise<void>((resolve) => {
+            if (incoming.aborted) {
+              resolve();
+              return;
+            }
+            incoming.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return;
+        }
+        yield "Давить на срок.";
+        return;
+      }
+      kinds.push("character");
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок.",
+    }).ok,
+    true,
+  );
+  const customer = openAnalyst(trainer, prepared);
+  assert.ok(customer.ok);
+  const controller = new AbortController();
+  const iterator = trainer.openingQuestion(customer.session.id, controller.signal)[Symbol.asyncIterator]();
+  const pending = iterator.next();
+  await started;
+  controller.abort();
+  const step = await pending;
+  assert.equal(step.done, true);
+  assert.equal(kinds.includes("character"), false);
+
+  const speech = await take(trainer.openingQuestion(customer.session.id));
+  assert.equal(speech.some((event) => event.kind === "speech"), true);
+  assert.equal(kinds.includes("character"), true);
+});
+
+test("опоздавшая реплика и первый вопрос не попадают в законченную сессию", async () => {
+  let releaseReply = (): void => {};
+  const replyGate = new Promise<void>((resolve) => {
+    releaseReply = resolve;
+  });
+  let replyWaiting = (): void => {};
+  const replyEntered = new Promise<void>((resolve) => {
+    replyWaiting = resolve;
+  });
+  let releaseOpening = (): void => {};
+  const openingGate = new Promise<void>((resolve) => {
+    releaseOpening = resolve;
+  });
+  let openingWaiting = (): void => {};
+  const openingEntered = new Promise<void>((resolve) => {
+    openingWaiting = resolve;
+  });
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      const text = call.messages[0]?.text ?? "";
+      if (text.includes("Разбери законченную сессию")) {
+        yield "Разбор без опоздавшей реплики.";
+        return;
+      }
+      const task = text.split("\n\n").at(-1) ?? "";
+      if (task.startsWith("Задай один вопрос")) {
+        openingWaiting();
+        await openingGate;
+        yield "ПЕРВЫЙ-ВОПРОС";
+        return;
+      }
+      if (task === "ПОЗДНИЙ-ВОПРОС") {
+        replyWaiting();
+        await replyGate;
+        yield "ОТВЕТ-ОПОЗДАЛ";
+        return;
+      }
+      yield "Срок — июнь.";
+    },
+  });
+  const prepared = prepare(trainer);
+  const opened = openAnalyst(trainer, prepared);
+  assert.ok(opened.ok);
+
+  await take(trainer.reply(opened.session.id, "Какой срок?"));
+  assert.equal(
+    trainer.readTranscript(opened.session.id)?.some((line) => line.text === "Какой срок?"),
+    true,
+  );
+  assert.equal(
+    trainer.readTranscript(opened.session.id)?.some((line) => line.text === "Срок — июнь."),
+    true,
+  );
+
+  const late = take(trainer.reply(opened.session.id, "ПОЗДНИЙ-ВОПРОС"));
+  await replyEntered;
+  const finished = await trainer.finishSession(opened.session.id);
+  assert.equal(finished.ok, true);
+  if (finished.ok) {
+    assert.equal(finished.review.text.includes("ПОЗДНИЙ-ВОПРОС"), false);
+    assert.equal(finished.review.text.includes("ОТВЕТ-ОПОЗДАЛ"), false);
+  }
+  releaseReply();
+  await late;
+  const transcript = trainer.readTranscript(opened.session.id) ?? [];
+  assert.equal(transcript.some((line) => line.text === "ПОЗДНИЙ-ВОПРОС"), false);
+  assert.equal(transcript.some((line) => line.text === "ОТВЕТ-ОПОЗДАЛ"), false);
+  assert.deepEqual(trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец"), []);
+
+  const second = trainer.openSession({
+    caseId: prepared.caseId,
+    dossierId: prepared.dossierId,
+    side: "заказчик",
+    character: "заказчик",
+    role: "разработчик",
+    executorId: "владелец",
+    keyId: prepared.keyId,
+  });
+  assert.ok(second.ok);
+  const opening = take(trainer.openingQuestion(second.session.id));
+  await openingEntered;
+  const finishedOpening = await trainer.finishSession(second.session.id);
+  assert.equal(finishedOpening.ok, true);
+  if (finishedOpening.ok) {
+    assert.equal(finishedOpening.review.text.includes("ПЕРВЫЙ-ВОПРОС"), false);
+  }
+  releaseOpening();
+  await opening;
+  assert.equal(
+    trainer.readTranscript(second.session.id)?.some((line) => line.text === "ПЕРВЫЙ-ВОПРОС"),
+    false,
+  );
 });
