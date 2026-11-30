@@ -2360,3 +2360,99 @@ test("опоздавшая реплика и первый вопрос не по
     false,
   );
 });
+
+test("досье проекта и ход подготовки читаются по индексу, чужой проект не попадает", () => {
+  const directory = tempDirectory();
+  const trainer = start(directory);
+  const prepared = prepare(trainer);
+
+  const second = trainer.approveDossier({
+    caseId: prepared.caseId,
+    material: "Склад принимает и коробки.",
+    serviceLayer: "",
+    crib: "",
+  });
+  assert.ok(second.ok);
+  assert.equal(trainer.readDossier(prepared.dossierId)?.material, "Склад принимает паллеты.");
+  assert.equal(trainer.readDossier(second.dossier.id)?.material, "Склад принимает и коробки.");
+  assert.equal(trainer.readApprovedDossier(prepared.caseId)?.id, second.dossier.id);
+
+  assert.ok(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Первый пробел",
+    }).ok,
+  );
+  assert.ok(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Второй пробел",
+    }).ok,
+  );
+  assert.deepEqual(trainer.readPreparation(prepared.caseId, "аналитик", "владелец")?.notes, [
+    "Первый пробел",
+    "Второй пробел",
+  ]);
+
+  const foreign = trainer.saveCase({ customerName: "Юг", title: "Чужой проект", characters: [] });
+  assert.ok(foreign.ok);
+  assert.equal(trainer.readApprovedDossier(foreign.caseRecord.id), undefined);
+  assert.equal(trainer.readPreparation(foreign.caseRecord.id, "аналитик", "владелец"), undefined);
+
+  trainer.close();
+
+  const database = new DatabaseSync(join(directory, "store.sqlite"), { readOnly: true });
+  const dossierPlan = database
+    .prepare("EXPLAIN QUERY PLAN SELECT id FROM dossiers WHERE case_id = ? ORDER BY rowid DESC LIMIT 1")
+    .all(prepared.caseId) as { detail: string }[];
+  const notesPlan = database
+    .prepare(
+      "EXPLAIN QUERY PLAN SELECT note FROM preparation_notes WHERE case_id = ? AND role = ? AND executor_id = ? ORDER BY rowid",
+    )
+    .all(prepared.caseId, "аналитик", "владелец") as { detail: string }[];
+  database.close();
+
+  assert.equal(
+    dossierPlan.some((row) => row.detail.includes("dossiers_case")),
+    true,
+  );
+  assert.equal(
+    notesPlan.some((row) => row.detail.includes("preparation_notes_triple")),
+    true,
+  );
+});
+
+test("хранилище без индексов открывается, записи на месте, индексы появляются", () => {
+  const directory = tempDirectory();
+  const trainer = start(directory);
+  const prepared = prepare(trainer);
+  const opened = openAnalyst(trainer, prepared);
+  assert.ok(opened.ok);
+  trainer.close();
+
+  const database = new DatabaseSync(join(directory, "store.sqlite"));
+  database.exec(`
+    DROP INDEX dossiers_case;
+    DROP INDEX preparation_notes_triple;
+    PRAGMA user_version = 2;
+  `);
+  database.close();
+
+  const restarted = start(directory);
+  assert.equal(restarted.readApprovedDossier(prepared.caseId)?.material, "Склад принимает паллеты.");
+  assert.equal(restarted.readSession(opened.session.id)?.status, "open");
+  assert.equal(restarted.listKeys().length, 1);
+  restarted.close();
+
+  const again = new DatabaseSync(join(directory, "store.sqlite"), { readOnly: true });
+  const names = (again.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]).map(
+    (row) => row.name,
+  );
+  again.close();
+  assert.equal(names.includes("dossiers_case"), true);
+  assert.equal(names.includes("preparation_notes_triple"), true);
+});

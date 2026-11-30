@@ -8,3 +8,4 @@ alwaysApply: true
 Повторяемый сбой стека, подтверждённый логом или повторным вызовом, дописывать сюда одним пунктом, если такого пункта ещё нет. Продуктовые решения сюда не писать: они в `GLOSSARY.md` и `docs/adr/`.
 
 - `npm test` (`node --test` без путей) падает с `ERR_MODULE_NOT_FOUND` на `tmp/**/*.test.ts`, хотя тесты в `test/` проходят. `node --test` обходит всё дерево и исполняет любой `*.test.ts`; импорт `../src/` из копии в `tmp/` ищет `tmp/src/`. Копии тестов в `tmp/` называть не `*.test.ts` (например `.snap`), либо запускать `node --test test/`.
+- `node --test test/`, `node --test test` и `node --test ./test/` на Windows падают с `ERR_MODULE_NOT_FOUND` на каталог `test`: раннер грузит каталог как модуль, а не обходит `*.test.ts`. Запускать `node --test "test/*.test.ts"`. `npm test` годится, только если в `tmp/` нет копий `*.test.ts`.

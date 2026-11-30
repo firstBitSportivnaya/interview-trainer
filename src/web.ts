@@ -970,21 +970,40 @@ function sessionScript(sessionId: string, needsOpening: boolean): string {
     }
     ${
       needsOpening
-        ? `const source = new EventSource(openingUrl);
-    let openingFailed = false;
-    source.onmessage = (event) => openingBox.append(document.createTextNode(event.data));
-    source.addEventListener("failure", (event) => {
-      openingFailed = true;
-      source.close();
-      openingBox.textContent = event.data;
-    });
-    source.addEventListener("done", () => {
-      source.close();
-      if (openingFailed) return;
-      const spoken = openingBox.textContent;
-      openingBox.textContent = "";
-      remember("Персонаж", spoken, "вопрос");
-    });`
+        ? `async function openFirst() {
+      try {
+        const response = await fetch(openingUrl, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/event-stream" },
+        });
+        if (!response.ok) {
+          openingBox.textContent = "Первый вопрос не открылся.";
+          return;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let pending = "";
+        let openingFailed = false;
+        while (true) {
+          const step = await reader.read();
+          if (step.done) break;
+          pending += decoder.decode(step.value, { stream: true });
+          pending = consume(pending, (name, data) => {
+            if (name === "failure") {
+              openingFailed = true;
+              openingBox.textContent = data;
+            } else if (name === "message") openingBox.append(document.createTextNode(data));
+          });
+        }
+        if (openingFailed) return;
+        const spoken = openingBox.textContent;
+        openingBox.textContent = "";
+        remember("Персонаж", spoken, "вопрос");
+      } catch {
+        if (!openingBox.textContent) openingBox.textContent = "Первый вопрос не открылся.";
+      }
+    }
+    openFirst();`
         : ""
     }
     async function refreshTranscript() {
@@ -1984,16 +2003,6 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
     return;
   }
 
-  if (request.method === "GET" && session?.action === "opening") {
-    const open = trainer.readSession(session.id);
-    if (!open) {
-      refuse(request, response, 404);
-      return;
-    }
-    await speak(request, response, (signal) => trainer.openingQuestion(open.id, signal));
-    return;
-  }
-
   if (request.method === "GET" && session && session.action === undefined) {
     const open = trainer.readSession(session.id);
     if (!open) {
@@ -2036,6 +2045,16 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
   }
 
   const fields = new URLSearchParams(raw.toString("utf8"));
+
+  if (session?.action === "opening") {
+    const open = trainer.readSession(session.id);
+    if (!open) {
+      refuse(request, response, 404);
+      return;
+    }
+    await speak(request, response, (signal) => trainer.openingQuestion(open.id, signal));
+    return;
+  }
 
   if (url.pathname === "/proxy") {
     const act = fields.get("act");

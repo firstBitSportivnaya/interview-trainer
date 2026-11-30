@@ -40,6 +40,21 @@ function origin(server: Server): string {
   return `http://127.0.0.1:${address.port}`;
 }
 
+/** Собирает строки, которые установка пишет в stderr. */
+async function errorsOf(run: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map((arg) => String(arg)).join(" "));
+  };
+  try {
+    await run();
+  } finally {
+    console.error = original;
+  }
+  return lines;
+}
+
 function callFor(protocol: Protocol, baseAddress: string): ModelCall {
   return {
     protocol,
@@ -703,4 +718,91 @@ test("отказ вызова различает секрет, объём и о�
     assert.equal(error.detail, "unreachable");
     return true;
   });
+});
+
+const drain = async (call: ModelCall, options?: { timeoutMs?: number }): Promise<void> => {
+  for await (const _text of liveModel(options).complete(call, new AbortController().signal)) {
+    // речи при сбое нет
+  }
+};
+
+test("журнал сбоя называет 401 и не содержит секрета и тела ответа", async () => {
+  const server = await listen(async (request, response) => {
+    await readBody(request);
+    response.writeHead(401, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({ error: { type: "authentication_error", message: "СЕКРЕТ-401 СЛУЖЕБНЫЙ-СЛОЙ" } }),
+    );
+  });
+
+  try {
+    const lines = await errorsOf(async () => {
+      await assert.rejects(drain(callFor("anthropic", origin(server))));
+    });
+    assert.equal(lines.length, 1);
+    const line = lines[0] ?? "";
+    assert.match(line, / anthropic HTTP 401$/);
+    assert.equal(line.includes("СЕКРЕТ-401"), false);
+    assert.equal(line.includes("СЛУЖЕБНЫЙ-СЛОЙ"), false);
+    assert.equal(line.includes("test-secret-anthropic"), false);
+  } finally {
+    await close(server);
+  }
+});
+
+test("журнал различает 429, 5xx и таймаут", { timeout: 5000 }, async () => {
+  const busy = await listen(async (request, response) => {
+    await readBody(request);
+    response.writeHead(429, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { type: "rate_limit_error", message: "СЕКРЕТ-429" } }));
+  });
+  const broken = await listen(async (request, response) => {
+    await readBody(request);
+    response.writeHead(500, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { message: "СЕКРЕТ-500" } }));
+  });
+  const silent = await listen(async (request) => {
+    await readBody(request);
+  });
+
+  try {
+    const busyLines = await errorsOf(async () => {
+      await assert.rejects(drain(callFor("anthropic", origin(busy))));
+    });
+    assert.equal(busyLines.length, 1);
+    assert.match(busyLines[0] ?? "", / anthropic HTTP 429$/);
+
+    const brokenLines = await errorsOf(async () => {
+      await assert.rejects(drain(callFor("openai-compatible", origin(broken))));
+    });
+    assert.equal(brokenLines.length, 1);
+    assert.match(brokenLines[0] ?? "", / openai-compatible HTTP 500$/);
+
+    const silentLines = await errorsOf(async () => {
+      await assert.rejects(drain(callFor("anthropic", origin(silent)), { timeoutMs: 80 }));
+    });
+    assert.equal(silentLines.length, 1);
+    assert.match(silentLines[0] ?? "", / anthropic timeout$/);
+  } finally {
+    await close(busy);
+    await close(broken);
+    await close(silent);
+  }
+});
+
+test("успешный вызов строку журнала не пишет", async () => {
+  const server = await listen(async (request, response) => {
+    await readBody(request);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end('data: {"type":"message_stop"}\n\n');
+  });
+
+  try {
+    const lines = await errorsOf(async () => {
+      await drain(callFor("anthropic", origin(server)));
+    });
+    assert.deepEqual(lines, []);
+  } finally {
+    await close(server);
+  }
 });
