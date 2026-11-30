@@ -408,7 +408,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 2;
+export const STORE_VERSION = 3;
 const SESSION_COLUMNS = "id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at";
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
@@ -606,8 +606,20 @@ function schemaSql(): string {
 
     CREATE INDEX IF NOT EXISTS transcript_session
       ON transcript(session_id, ordinal);
+
+    ${LATE_INDEXES_SQL}
   `;
 }
+
+/**
+ * Индексы, которых не было у хранилищ прежней формы.
+ * Чтение проекта и хода подготовки шло запросом на каждую строку.
+ */
+const LATE_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS dossiers_case ON dossiers(case_id);
+  CREATE INDEX IF NOT EXISTS preparation_notes_triple
+    ON preparation_notes(case_id, role, executor_id);
+`;
 
 function isProtocol(value: string): value is Protocol {
   return value === "anthropic" || value === "openai-compatible";
@@ -896,6 +908,12 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
       addTextColumn(database, "dossiers", "created_at");
       addTextColumn(database, "sessions", "created_at");
       addTextColumn(database, "transcript", "created_at");
+    },
+  },
+  {
+    version: 3,
+    apply(database) {
+      database.exec(LATE_INDEXES_SQL);
     },
   },
 ];
