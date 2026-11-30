@@ -834,7 +834,7 @@ test("текст, зашифрованный другой учётной зап�
   const again = start(directory, remember(calls));
   const keys = again.listKeys();
   assert.equal(keys[0]?.id, keyId);
-  assert.equal(keys[0]?.secretPreview, "••••");
+  assert.equal(keys[0]?.secretPreview, "••••WXYZ");
   assert.equal(JSON.stringify(keys).includes(secret), false);
   assert.equal(JSON.stringify(keys).includes(flipped), false);
 
@@ -1962,6 +1962,39 @@ test("хранилище без колонок времени открывает
   assert.equal(dossier?.createdAt, "");
   assert.equal(dossier?.material, "Склад принимает паллеты.");
   assert.equal(restarted.listKeys().length, 1);
+});
+
+test("список ключей показывает хвост и не расшифровывает секрет", () => {
+  const directory = tempDirectory();
+  const secret = "sk-ant-api03-secret-WXYZ";
+  const trainer = start(directory);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret,
+    }).ok,
+  );
+  trainer.close();
+
+  const database = new DatabaseSync(join(directory, "store.sqlite"));
+  const stored = database.prepare("SELECT secret, secret_tail FROM keys").get() as {
+    secret: string;
+    secret_tail: string;
+  };
+  assert.equal(stored.secret.startsWith("sealed:"), true);
+  assert.equal(stored.secret.includes(secret), false);
+  assert.equal(stored.secret_tail, "WXYZ");
+  database.prepare("UPDATE keys SET secret = ?").run("sealed:dpapi:AA");
+  database.close();
+
+  const restarted = start(directory);
+  assert.deepEqual(
+    restarted.listKeys().map((key) => key.secretPreview),
+    ["••••WXYZ"],
+  );
+  assert.equal(storeHasSecret(directory, secret), false);
 });
 
 test("досье из трёх пустых слоёв не утверждается", () => {
