@@ -806,3 +806,133 @@ test("успешный вызов строку журнала не пишет", 
     await close(server);
   }
 });
+
+const takeCall = async (call: ModelCall): Promise<string> => {
+  let text = "";
+  for await (const chunk of liveModel().complete(call, new AbortController().signal)) {
+    text += chunk;
+  }
+  return text;
+};
+
+test("отказ ключа не повторяется", async () => {
+  let requests = 0;
+  const server = await listen(async (request, response) => {
+    requests += 1;
+    await readBody(request);
+    response.writeHead(401, { "content-type": "application/json", "retry-after": "1" });
+    response.end(JSON.stringify({ error: { type: "authentication_error", message: "СЕКРЕТ-401" } }));
+  });
+
+  try {
+    await assert.rejects(takeCall(callFor("anthropic", origin(server))), (error: unknown) => {
+      assert.ok(error instanceof ModelFailure);
+      assert.equal(error.detail, "auth");
+      assert.equal(String(error).includes("СЕКРЕТ-401"), false);
+      return true;
+    });
+    assert.equal(requests, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("429 с Retry-After ждёт не меньше названного и повторяет", { timeout: 5000 }, async () => {
+  let requests = 0;
+  const server = await listen(async (request, response) => {
+    requests += 1;
+    await readBody(request);
+    if (requests === 1) {
+      response.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+      response.end(JSON.stringify({ error: { type: "rate_limit_error", message: "СЕКРЕТ-429" } }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end('data: {"type":"message_stop"}\n\n');
+  });
+
+  try {
+    const started = Date.now();
+    await takeCall(callFor("anthropic", origin(server)));
+    assert.equal(requests, 2);
+    assert.equal(Date.now() - started >= 900, true);
+  } finally {
+    await close(server);
+  }
+});
+
+test("пауза перед повтором не считается тишиной вызова", { timeout: 5000 }, async () => {
+  let requests = 0;
+  const server = await listen(async (request, response) => {
+    requests += 1;
+    await readBody(request);
+    if (requests === 1) {
+      response.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+      response.end(JSON.stringify({ error: { type: "rate_limit_error", message: "СЕКРЕТ-429" } }));
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(
+      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"после паузы"}}\n\n' +
+        'data: {"type":"message_stop"}\n\n',
+    );
+  });
+
+  try {
+    let text = "";
+    for await (const chunk of liveModel({ timeoutMs: 100 }).complete(
+      callFor("anthropic", origin(server)),
+      new AbortController().signal,
+    )) {
+      text += chunk;
+    }
+    assert.equal(text, "после паузы");
+    assert.equal(requests, 2);
+  } finally {
+    await close(server);
+  }
+});
+
+test("повторы 429 конечны и не показывают текст поставщика", { timeout: 5000 }, async () => {
+  let requests = 0;
+  const server = await listen(async (request, response) => {
+    requests += 1;
+    await readBody(request);
+    response.writeHead(429, { "content-type": "application/json", "retry-after": "0" });
+    response.end(JSON.stringify({ error: { type: "rate_limit_error", message: "СЕКРЕТ-429-ПОВТОР" } }));
+  });
+
+  try {
+    await assert.rejects(takeCall(callFor("anthropic", origin(server))), (error: unknown) => {
+      assert.ok(error instanceof ModelFailure);
+      assert.equal(error.detail, "busy");
+      assert.equal(String(error).includes("СЕКРЕТ-429-ПОВТОР"), false);
+      return true;
+    });
+    assert.equal(requests > 1, true);
+    assert.equal(requests <= 5, true);
+  } finally {
+    await close(server);
+  }
+});
+
+test("5xx — сбой модели, а не отказ ключа и не просьба подождать", async () => {
+  const server = await listen(async (request, response) => {
+    await readBody(request);
+    response.writeHead(500, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { message: "СЕКРЕТ-500" } }));
+  });
+
+  try {
+    await assert.rejects(takeCall(callFor("openai-compatible", origin(server))), (error: unknown) => {
+      assert.ok(error instanceof ModelFailure);
+      assert.equal(error.detail, "rejected");
+      assert.notEqual(error.detail, "auth");
+      assert.notEqual(error.detail, "busy");
+      assert.equal(String(error).includes("СЕКРЕТ-500"), false);
+      return true;
+    });
+  } finally {
+    await close(server);
+  }
+});
