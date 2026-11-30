@@ -198,6 +198,8 @@ export type SessionRecord = {
 /** Текст разбора. Числовой оценки в нём нет. */
 export type ReviewRecord = {
   text: string;
+  /** Факты того окончания сессии. Поздний разбор их не переписывает. */
+  facts?: ReviewFacts;
 };
 
 /** Класс отказа разбора. Текст ответа сюда не входит. empty — ответа-разбора не было. */
@@ -355,7 +357,7 @@ export type AcceptProposalResult =
   | { ok: false; reason: "missing" | "kind" };
 
 /** Факты разбора, из которых дописывается ход. Числовой оценки среди них нет. */
-type ReviewFacts = {
+export type ReviewFacts = {
   gaps: string[];
   covered: string[];
   watch: string[];
@@ -408,7 +410,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 3;
+export const STORE_VERSION = 4;
 const SESSION_COLUMNS = "id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at";
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
@@ -529,7 +531,8 @@ function schemaSql(): string {
       key_id TEXT NOT NULL REFERENCES keys(id),
       status TEXT NOT NULL CHECK (status IN ('open', 'finished')),
       review TEXT,
-      created_at TEXT NOT NULL DEFAULT ''
+      created_at TEXT NOT NULL DEFAULT '',
+      review_facts TEXT NOT NULL DEFAULT ''
     ) STRICT;
 
     CREATE UNIQUE INDEX IF NOT EXISTS sessions_one_open
@@ -914,6 +917,12 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
     version: 3,
     apply(database) {
       database.exec(LATE_INDEXES_SQL);
+    },
+  },
+  {
+    version: 4,
+    apply(database) {
+      addTextColumn(database, "sessions", "review_facts");
     },
   },
 ];
@@ -2337,7 +2346,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   }
 
   function readReviewRow(sessionId: string): ReviewRecord | undefined {
-    const row = database.prepare("SELECT status, review FROM sessions WHERE id = ?").get(sessionId) as Row | undefined;
+    const row = database
+      .prepare("SELECT status, review, review_facts FROM sessions WHERE id = ?")
+      .get(sessionId) as Row | undefined;
     if (!row || textColumn(row, "status") !== "finished") {
       return undefined;
     }
@@ -2345,7 +2356,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     if (typeof text !== "string" || text.trim() === "") {
       return undefined;
     }
-    return { text };
+    const raw = textColumn(row, "review_facts");
+    const facts = raw ? parseFactsJson(raw) : undefined;
+    return facts ? { text, facts } : { text };
   }
 
   function loadDossier(dossierId: string): DossierRecord | undefined {
@@ -3770,8 +3783,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
               throw new Error("Сессия уже закончена");
             }
             database
-              .prepare("UPDATE sessions SET status = 'finished', review = ? WHERE id = ? AND status = 'open'")
-              .run(split.prose, session.id);
+              .prepare(
+                "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
+              )
+              .run(split.prose, split.facts ? JSON.stringify(split.facts) : "", session.id);
             if (split.facts) {
               applyReviewFacts(stillOpen, split.facts);
             }

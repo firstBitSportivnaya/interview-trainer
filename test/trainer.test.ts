@@ -2456,3 +2456,61 @@ test("хранилище без индексов открывается, зап�
   assert.equal(names.includes("dossiers_case"), true);
   assert.equal(names.includes("preparation_notes_triple"), true);
 });
+
+test("итог разбора остаётся на своей сессии, поздний разбор его не переписывает", async () => {
+  const directory = tempDirectory();
+  const gap = "Пробел-93";
+  const reviews: string[] = [
+    `Первый разбор с баллом 8 из 10.\nХОД\n${JSON.stringify({
+      gaps: [gap],
+      covered: [],
+      watch: [],
+      divergence: ["Расхождение-93"],
+      line: "Линия-93",
+      proposals: [],
+    })}`,
+  ];
+  const trainer = start(directory, {
+    async *complete() {
+      yield reviews.shift() ?? "нет разбора";
+    },
+  });
+  const prepared = prepare(trainer);
+
+  const opened = openAnalyst(trainer, prepared);
+  assert.ok(opened.ok);
+  const finished = await trainer.finishSession(opened.session.id);
+  assert.ok(finished.ok);
+  assert.equal("score" in finished.review, false);
+  assert.equal(finished.review.text.includes("8 из 10"), true);
+
+  const firstReview = trainer.readReview(opened.session.id);
+  assert.equal(firstReview?.text.includes("8 из 10"), true);
+  assert.deepEqual(firstReview?.facts?.gaps, [gap]);
+  assert.deepEqual(firstReview?.facts?.divergence, ["Расхождение-93"]);
+  assert.equal(firstReview?.facts?.line, "Линия-93");
+  assert.deepEqual(Object.keys(firstReview ?? {}).sort(), ["facts", "text"]);
+
+  const entries = trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец");
+  const gapEntry = entries.find((entry) => entry.kind === "gap" && entry.text === gap);
+  assert.ok(gapEntry);
+
+  reviews.push(
+    `Второй разбор.\nХОД\n${JSON.stringify({
+      gaps: [],
+      covered: [gapEntry.id],
+      watch: [],
+      divergence: [],
+      line: "",
+      proposals: [],
+    })}`,
+  );
+  const second = openAnalyst(trainer, prepared);
+  assert.ok(second.ok);
+  const secondFinished = await trainer.finishSession(second.session.id);
+  assert.ok(secondFinished.ok);
+
+  assert.deepEqual(trainer.readReview(opened.session.id), firstReview);
+  const after = trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец");
+  assert.equal(after.find((entry) => entry.id === gapEntry.id)?.status, "closed");
+});

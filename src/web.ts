@@ -1127,6 +1127,29 @@ function sessionBasis(trainer: Trainer, session: SessionRecord, keyLabel: string
   </section>`;
 }
 
+/** Факты того окончания сессии: пробелы, засчитанное, сигнал, расхождения, линия, правки. */
+function reviewFactsBlock(review: ReviewRecord): string {
+  const facts = review.facts;
+  if (!facts) {
+    return "";
+  }
+  const list = (title: string, items: readonly string[]): string =>
+    items.length === 0
+      ? ""
+      : `<h3>${title}</h3><ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
+  const proposals = facts.proposals.map(
+    (proposal) => `${proposal.layer === "material" ? "Материал проекта" : "Служебный слой"}: ${proposal.text}`,
+  );
+  return `<section id="review-facts">
+    ${list("Пробелы", facts.gaps)}
+    ${list("Засчитано", facts.covered)}
+    ${list("Сигнал следить", facts.watch)}
+    ${list("Расхождения", facts.divergence)}
+    ${facts.line ? `<h3>Линия</h3><p>${escapeHtml(facts.line)}</p>` : ""}
+    ${list("Предложения правок", proposals)}
+  </section>`;
+}
+
 function renderSession(trainer: Trainer, session: SessionRecord, error?: string, speechError?: string): string {
   const item = trainer.readCase(session.caseId);
   const lines = trainer.readTranscript(session.id) ?? [];
@@ -1154,7 +1177,8 @@ function renderSession(trainer: Trainer, session: SessionRecord, error?: string,
   const back = item ? `<a href="${escapeHtml(casePath(item.id))}">К проекту</a>` : "";
   const reviewText = review
     ? `<h2>Разбор</h2>
-    <pre id="review">${escapeHtml(review.text)}</pre>`
+    <pre id="review">${escapeHtml(review.text)}</pre>
+    ${reviewFactsBlock(review)}`
     : "";
   const speech = speechError ? `<p class="error" id="speech-error">${escapeHtml(speechError)}</p>` : "";
   return page(
