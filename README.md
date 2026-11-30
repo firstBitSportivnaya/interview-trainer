@@ -1,5 +1,12 @@
 # Тренажёр собеседований
 
+![Локальный запуск](https://img.shields.io/badge/запуск-локально-blue)
+![Anthropic](https://img.shields.io/badge/API-Anthropic-orange)
+![OpenAI-совместимый API](https://img.shields.io/badge/API-OpenAI--совместимый-green)
+[![Проверки](https://github.com/firstBitSportivnaya/interview-trainer/actions/workflows/check.yml/badge.svg?branch=master)](https://github.com/firstBitSportivnaya/interview-trainer/actions/workflows/check.yml)
+[![Последний коммит](https://img.shields.io/github/last-commit/firstBitSportivnaya/interview-trainer/master)](https://github.com/firstBitSportivnaya/interview-trainer/commits/master/)
+[![Открытые задачи](https://img.shields.io/github/issues/firstBitSportivnaya/interview-trainer)](https://github.com/firstBitSportivnaya/interview-trainer/issues)
+
 Тренажёр помогает подготовиться к разговору о проекте с заказчиком. Вы выбираете персонажа и свою роль, отвечаете на его вопросы, а после сессии получаете разбор: что прозвучало, где ответы разошлись с материалами проекта и какие вопросы остались без внимания.
 
 Тренажёр работает на машине владельца. Для ответов модели нужен API-ключ; при необходимости можно настроить прокси.
