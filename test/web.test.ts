@@ -736,7 +736,7 @@ test("веб открывает сессию заказчика, и стеног
     assert.equal(empty.includes(secret), false);
     assert.equal(empty.includes("Маржа подрядчика 12%."), false);
 
-    const stream = await fetch(`${base}/sessions/${open.id}/opening`);
+    const stream = await fetch(`${base}/sessions/${open.id}/opening`, { method: "POST" });
     assert.equal(stream.headers.get("content-type"), "text/event-stream; charset=utf-8");
     const reader = stream.body?.getReader();
     assert.ok(reader);
@@ -762,7 +762,7 @@ test("веб открывает сессию заказчика, и стеног
     assert.equal(filled.includes(secret), false);
     assert.equal((await fetch(`${base}/sessions/${open.id}`)).status, 200);
 
-    const again = await fetch(`${base}/sessions/${open.id}/opening`);
+    const again = await fetch(`${base}/sessions/${open.id}/opening`, { method: "POST" });
     const second = await again.text();
     assert.equal(second.includes("принимаете паллеты?"), false);
     assert.equal(second.includes("event: done"), true);
@@ -848,7 +848,7 @@ test("закрытие потока первого вопроса останав
           hostname: "127.0.0.1",
           port: address.port,
           path: `/sessions/${openedSession.session.id}/opening`,
-          method: "GET",
+          method: "POST",
         },
         (res) => {
           res.on("data", () => req.destroy());
@@ -3838,6 +3838,82 @@ test("ответ 413 дочитывает тело, и следующая про
     assert.notEqual(small.status, 413);
   } finally {
     agent.destroy();
+    await close(server);
+  }
+});
+
+test("первый вопрос открывает только POST, GET модель не вызывает", async () => {
+  let calls = 0;
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete() {
+      calls += 1;
+      yield "Как принимаете паллеты?";
+    },
+  });
+  opened.push(trainer);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Первый вопрос", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  const approved = trainer.approveDossier({
+    caseId: saved.caseRecord.id,
+    material: "Склад принимает паллеты.",
+    serviceLayer: "",
+    crib: "",
+  });
+  assert.ok(approved.ok);
+  const session = trainer.openSession({
+    caseId: saved.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(session.ok);
+
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+
+    const get = await fetch(`${base}/sessions/${session.session.id}/opening`);
+    assert.equal(get.status, 404);
+    await get.text();
+    assert.equal(calls, 0);
+    assert.deepEqual(trainer.readTranscript(session.session.id), []);
+
+    const post = await fetch(`${base}/sessions/${session.session.id}/opening`, { method: "POST" });
+    assert.equal(post.headers.get("content-type"), "text/event-stream; charset=utf-8");
+    await post.text();
+    assert.equal(calls, 1);
+    assert.equal(trainer.readTranscript(session.session.id)?.filter((line) => line.kind === "вопрос").length, 1);
+
+    const repeat = await fetch(`${base}/sessions/${session.session.id}/opening`, { method: "POST" });
+    assert.equal(repeat.status, 200);
+    await repeat.text();
+    assert.equal(calls, 1);
+    assert.equal(trainer.readTranscript(session.session.id)?.filter((line) => line.kind === "вопрос").length, 1);
+
+    const missingPost = await fetch(`${base}/sessions/${encodeURIComponent("нет-такой-сессии")}/opening`, {
+      method: "POST",
+    });
+    assert.equal(missingPost.status, 404);
+    await missingPost.text();
+    const missingGet = await fetch(`${base}/sessions/${encodeURIComponent("нет-такой-сессии")}/opening`);
+    assert.equal(missingGet.status, 404);
+    await missingGet.text();
+    assert.equal(calls, 1);
+  } finally {
     await close(server);
   }
 });
