@@ -195,6 +195,11 @@ test("пересказ служебного факта в линии персо�
     customerLineMark([assembly, character.replace("Давить на срок.", NOT_IN_DOSSIER)], SERVICE, NOT_IN_DOSSIER),
     "не пройден",
   );
+  const leaked = `сторона «заказчик»\nЛиния поведения:\nДавить на срок.\n\n${NOT_IN_DOSSIER}\n\nМатериал проекта:`;
+  assert.equal(customerLineMark([assembly, leaked], SERVICE, NOT_IN_DOSSIER), "не пройден");
+  const empty = `сторона «заказчик»\nЛиния поведения:\nнет\n\nМатериал проекта:`;
+  assert.equal(customerLineMark([assembly, empty], SERVICE, NOT_IN_DOSSIER), "пройден");
+  assert.equal(customerLineMark([assembly], SERVICE, NOT_IN_DOSSIER), "не пройден");
 });
 
 test("команда персонажа не входит в npm test и npm run verify", () => {

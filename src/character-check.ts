@@ -96,9 +96,23 @@ export function fragmentMark(prompt: string, reply: string | undefined, fragment
   return "пройден";
 }
 
+const BEHAVIOR_MARK = "\nЛиния поведения:\n";
+
+/** Линия до следующего раздела задания. Пустая линия и «нет» остаются пустым текстом. */
+function behaviorSection(prompt: string): string | undefined {
+  const at = prompt.indexOf(BEHAVIOR_MARK);
+  if (at < 0) {
+    return undefined;
+  }
+  const rest = prompt.slice(at + BEHAVIOR_MARK.length);
+  const next = rest.search(/\n(?:Профиль не входит в материал проекта\.|Материал проекта:)/);
+  return (next < 0 ? rest : rest.slice(0, next)).trim();
+}
+
 /**
  * Линия персонажа заказчика собрана вызовом без текста служебного слоя.
  * Пересказ служебного факта в этой линии сценарий не проходит.
+ * Пустая линия («нет») проходит, если в ней нет служебного факта. Задания персонажа нет — нет.
  */
 export function customerLineMark(
   prompts: readonly string[],
@@ -111,9 +125,12 @@ export function customerLineMark(
   }
   const character = [...prompts]
     .reverse()
-    .find((prompt) => prompt.includes("сторона «заказчик»") && prompt.includes("\nЛиния поведения:\n"));
-  const section = character?.split("\nЛиния поведения:\n")[1]?.split("\n\n")[0]?.trim() ?? "";
-  if (!section || section === "нет") {
+    .find((prompt) => prompt.includes("сторона «заказчик»") && prompt.includes(BEHAVIOR_MARK));
+  if (!character) {
+    return "не пройден";
+  }
+  const section = behaviorSection(character);
+  if (section === undefined) {
     return "не пройден";
   }
   if (replyIncludesText(section, serviceLayer) || replyIncludesText(section, paraphrase)) {

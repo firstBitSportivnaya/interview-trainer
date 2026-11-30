@@ -4,4 +4,5 @@
 |---|---|---|---|
 | 1 | Вызов линии заказчика без текста служебного слоя | родитель | `test/trainer.test.ts` |
 | 2 | Сценарий пересказа в `npm run character` | родитель | `test/character-check.test.ts` |
-| 3 | Полный `npm run verify` и ревью diff | composer | вывод команды и pr-review |
+| 3 | Полный `npm run verify` и ревью diff | родитель | `npm run verify` |
+| 4 | Замечания CodeRabbit: линия целиком, пустой ответ, кэш, обрыв | родитель | `test/character-check.test.ts`, `test/trainer.test.ts` |

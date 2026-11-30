@@ -2846,34 +2846,40 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   /**
    * Собирает линию персонажа заказчика вызовом, в который служебный слой не входит.
    * Вырезание подстроки готовит черновик и остаётся вторым фильтром, не единственной гарантией.
-   * Пустой черновик вызов не делает. Сбой вызова оставляет черновик.
+   * Пустой черновик вызов не делает. Пустой ответ и сбой черновик не возвращают.
+   * signal обрывает вызов и линию не подставляет.
    */
   async function assembleCustomerLine(
     session: SessionRecord,
     material: string,
     draft: string,
     secrets: readonly string[],
+    signal?: AbortSignal,
   ): Promise<string> {
-    const cacheKey = `${session.caseId}\u0000${session.role}\u0000${session.executorId}\u0000${material}\u0000${draft}`;
+    const cacheKey = `${session.caseId}\u0000${session.role}\u0000${session.executorId}\u0000${material}\u0000${draft}\u0000${secrets.join("\u0000")}`;
     const cached = customerLines.get(cacheKey);
     if (cached !== undefined) {
-      return cached;
+      return withoutServiceText(cached, secrets);
+    }
+    if (signal?.aborted) {
+      return "";
     }
     const spoken = { text: "", failed: false };
     for await (const event of streamKey(
       session,
       [{ role: "user", text: customerLinePrompt(material, draft) }],
       spoken,
+      signal,
     )) {
       if (event.kind === "failure") {
         spoken.failed = true;
       }
     }
-    const assembled = withoutServiceText(spoken.text, secrets);
-    const line = spoken.failed || !assembled ? draft : assembled;
-    if (!spoken.failed && assembled) {
-      customerLines.set(cacheKey, line);
+    if (signal?.aborted || spoken.failed) {
+      return "";
     }
+    const line = withoutServiceText(spoken.text, secrets);
+    customerLines.set(cacheKey, line);
     return line;
   }
 
@@ -3721,12 +3727,19 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         const turn = await fragmentsForTurn(session, taskText);
         let task = characterTask(session, taskText, turn);
         if (task.ok && task.customerLine) {
+          if (signal?.aborted) {
+            return;
+          }
           const line = await assembleCustomerLine(
             session,
             task.customerLine.material,
             task.customerLine.draft,
             task.customerLine.secrets,
+            signal,
           );
+          if (signal?.aborted) {
+            return;
+          }
           task = characterTask(session, taskText, turn, line);
         }
         if (!task.ok) {
@@ -3780,13 +3793,20 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         const turn = await fragmentsForTurn(current, text);
         let task = characterTask(current, text, turn);
         if (task.ok && task.customerLine) {
-          const line = await assembleCustomerLine(
+          if (signal?.aborted) {
+            return;
+          }
+          const prepared = await assembleCustomerLine(
             current,
             task.customerLine.material,
             task.customerLine.draft,
             task.customerLine.secrets,
+            signal,
           );
-          task = characterTask(current, text, turn, line);
+          if (signal?.aborted) {
+            return;
+          }
+          task = characterTask(current, text, turn, prepared);
         }
         if (!task.ok) {
           yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };

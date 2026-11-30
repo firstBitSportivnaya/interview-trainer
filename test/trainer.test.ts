@@ -1959,6 +1959,195 @@ test("линия персонажа заказчика собирается вы
   assert.equal(calls.filter((call) => call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).length, 1);
 });
 
+test("пустой ответ сборки линии не возвращает черновик персонажу", async () => {
+  const calls: ModelCall[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      calls.push({
+        protocol: call.protocol,
+        baseAddress: call.baseAddress,
+        modelName: call.modelName,
+        secret: call.secret,
+        messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
+      });
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        yield "Маржа подрядчика 12%.";
+        return;
+      }
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок. Маржа подрядчика 12%.",
+    }).ok,
+    true,
+  );
+  const customer = openAnalyst(trainer, prepared);
+  assert.ok(customer.ok);
+  await take(trainer.openingQuestion(customer.session.id));
+  const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes("Линия поведения:\nнет"), true);
+  assert.equal(prompt.includes("Давить на срок."), false);
+  assert.equal(prompt.includes("Маржа подрядчика 12%."), false);
+});
+
+test("сбой сборки линии не возвращает черновик персонажу", async () => {
+  const calls: ModelCall[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      calls.push({
+        protocol: call.protocol,
+        baseAddress: call.baseAddress,
+        modelName: call.modelName,
+        secret: call.secret,
+        messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
+      });
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        throw new ModelFailure("model");
+      }
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок. Маржа подрядчика 12%.",
+    }).ok,
+    true,
+  );
+  const customer = openAnalyst(trainer, prepared);
+  assert.ok(customer.ok);
+  await take(trainer.openingQuestion(customer.session.id));
+  const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes("Линия поведения:\nнет"), true);
+  assert.equal(prompt.includes("Давить на срок."), false);
+});
+
+test("кэш линии вырезает служебный текст нового досье", async () => {
+  const leaked = "Скрытая фраза склада.";
+  const calls: ModelCall[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      calls.push({
+        protocol: call.protocol,
+        baseAddress: call.baseAddress,
+        modelName: call.modelName,
+        secret: call.secret,
+        messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
+      });
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        yield `Давить на срок. ${leaked}`;
+        return;
+      }
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок.",
+    }).ok,
+    true,
+  );
+  const first = openAnalyst(trainer, prepared);
+  assert.ok(first.ok);
+  await take(trainer.openingQuestion(first.session.id));
+  assert.equal((await trainer.finishSession(first.session.id)).ok, true);
+
+  const again = trainer.approveDossier({
+    caseId: prepared.caseId,
+    material: "Склад принимает паллеты.",
+    serviceLayer: leaked,
+    crib: "Спросить про сроки.",
+  });
+  assert.ok(again.ok);
+  const second = trainer.openSession({
+    caseId: prepared.caseId,
+    dossierId: again.dossier.id,
+    side: "заказчик",
+    character: "заказчик",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId: prepared.keyId,
+  });
+  assert.ok(second.ok);
+  await take(trainer.openingQuestion(second.session.id));
+  const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes(leaked), false);
+  assert.equal(prompt.includes("Давить на срок."), true);
+});
+
+test("обрыв сборки линии не зовёт персонажа и отпускает очередь", async () => {
+  let entered = (): void => {};
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let lineCalls = 0;
+  const kinds: string[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call, incoming) {
+      const text = call.messages[0]?.text ?? "";
+      if (text.startsWith(CUSTOMER_LINE_TASK)) {
+        lineCalls += 1;
+        kinds.push("line");
+        if (lineCalls === 1) {
+          entered();
+          await new Promise<void>((resolve) => {
+            if (incoming.aborted) {
+              resolve();
+              return;
+            }
+            incoming.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return;
+        }
+        yield "Давить на срок.";
+        return;
+      }
+      kinds.push("character");
+      yield "Какой срок внедрения?";
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.equal(
+    trainer.writePreparation({
+      caseId: prepared.caseId,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "Давить на срок.",
+    }).ok,
+    true,
+  );
+  const customer = openAnalyst(trainer, prepared);
+  assert.ok(customer.ok);
+  const controller = new AbortController();
+  const iterator = trainer.openingQuestion(customer.session.id, controller.signal)[Symbol.asyncIterator]();
+  const pending = iterator.next();
+  await started;
+  controller.abort();
+  const step = await pending;
+  assert.equal(step.done, true);
+  assert.equal(kinds.includes("character"), false);
+
+  const speech = await take(trainer.openingQuestion(customer.session.id));
+  assert.equal(speech.some((event) => event.kind === "speech"), true);
+  assert.equal(kinds.includes("character"), true);
+});
+
 test("опоздавшая реплика и первый вопрос не попадают в законченную сессию", async () => {
   let releaseReply = (): void => {};
   const replyGate = new Promise<void>((resolve) => {
