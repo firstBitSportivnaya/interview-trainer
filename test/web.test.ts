@@ -3917,3 +3917,68 @@ test("первый вопрос открывает только POST, GET мод
     await close(server);
   }
 });
+
+test("страница сессии показывает факты её собственного разбора", async () => {
+  const reviews: string[] = [
+    `Разбор этой сессии.\nХОД\n${JSON.stringify({
+      gaps: ["Пробел-ВЕБ"],
+      covered: [],
+      watch: [],
+      divergence: ["Расхождение-ВЕБ"],
+      line: "Линия-ВЕБ",
+      proposals: [{ layer: "material", text: "Правка-ВЕБ" }],
+    })}`,
+  ];
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete() {
+      yield reviews.shift() ?? "нет разбора";
+    },
+  });
+  opened.push(trainer);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Итог разбора", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  const approved = trainer.approveDossier({
+    caseId: saved.caseRecord.id,
+    material: "Склад принимает паллеты.",
+    serviceLayer: "",
+    crib: "",
+  });
+  assert.ok(approved.ok);
+  const session = trainer.openSession({
+    caseId: saved.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(session.ok);
+  const finished = await trainer.finishSession(session.session.id);
+  assert.ok(finished.ok);
+
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const page = await (await fetch(`${base}/sessions/${session.session.id}`)).text();
+    assert.equal(page.includes("Разбор этой сессии."), true);
+    assert.equal(page.includes("Пробел-ВЕБ"), true);
+    assert.equal(page.includes("Расхождение-ВЕБ"), true);
+    assert.equal(page.includes("Линия-ВЕБ"), true);
+    assert.equal(page.includes("Правка-ВЕБ"), true);
+    assert.equal(page.includes("балл"), false);
+  } finally {
+    await close(server);
+  }
+});
