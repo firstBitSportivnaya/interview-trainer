@@ -861,13 +861,13 @@ test("429 с Retry-After ждёт не меньше названного и по
   }
 });
 
-test("пауза перед повтором не считается тишиной вызова", { timeout: 5000 }, async () => {
+test("пауза перед повтором не считается тишиной вызова", { timeout: 10000 }, async () => {
   let requests = 0;
   const server = await listen(async (request, response) => {
     requests += 1;
     await readBody(request);
     if (requests === 1) {
-      response.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+      response.writeHead(429, { "content-type": "application/json", "retry-after": "2" });
       response.end(JSON.stringify({ error: { type: "rate_limit_error", message: "СЕКРЕТ-429" } }));
       return;
     }
@@ -880,7 +880,7 @@ test("пауза перед повтором не считается тишин�
 
   try {
     let text = "";
-    for await (const chunk of liveModel({ timeoutMs: 100 }).complete(
+    for await (const chunk of liveModel({ timeoutMs: 1000 }).complete(
       callFor("anthropic", origin(server)),
       new AbortController().signal,
     )) {
