@@ -470,3 +470,62 @@ test("разбор без блока хода и сбой разбора ход 
   assert.deepEqual(broken.readPreparationEntries(again.caseId, "аналитик", "владелец"), []);
   assert.equal(broken.readSession(openedSession.session.id)?.status, "open");
 });
+
+function reviewWithGap(gap: string): string {
+  return JSON.stringify({
+    gaps: [gap],
+    covered: [],
+    watch: [],
+    divergence: [],
+    line: "",
+    proposals: [],
+  });
+}
+
+test("маркер ХОД с двоеточием делит разбор и ход", async () => {
+  const trainer = start(recorded([], [`Первый разбор.\nХОД:\n${reviewWithGap("Пробел-двоеточие")}`]));
+  const prepared = prepare(trainer);
+  const sessionId = await rehearse(trainer, prepared, "аналитик", "заказчик", "Коротко.");
+
+  assert.equal(trainer.readReview(sessionId)?.text, "Первый разбор.");
+  assert.equal(
+    trainer
+      .readPreparationEntries(prepared.caseId, "аналитик", "владелец")
+      .some((entry) => entry.text === "Пробел-двоеточие"),
+    true,
+  );
+});
+
+test("маркер **ХОД** отдельной строкой тоже делит разбор и ход", async () => {
+  const trainer = start(recorded([], [`Второй разбор.\n**ХОД**\n${reviewWithGap("Пробел-звёздочки")}`]));
+  const prepared = prepare(trainer);
+  const sessionId = await rehearse(trainer, prepared, "аналитик", "заказчик", "Коротко.");
+
+  assert.equal(trainer.readReview(sessionId)?.text, "Второй разбор.");
+  assert.equal(
+    trainer
+      .readPreparationEntries(prepared.caseId, "аналитик", "владелец")
+      .some((entry) => entry.text === "Пробел-звёздочки"),
+    true,
+  );
+});
+
+test("слово ХОД внутри предложения разбор не режет и ход не пишет", async () => {
+  const text = "Прозвучало слово ХОД внутри предложения, и дальше разбор.";
+  const trainer = start(recorded([], [text]));
+  const prepared = prepare(trainer);
+  const sessionId = await rehearse(trainer, prepared, "аналитик", "заказчик", "Коротко.");
+
+  assert.equal(trainer.readReview(sessionId)?.text, text);
+  assert.deepEqual(trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец"), []);
+});
+
+test("разбор без маркера сохраняется целиком, ход не пополняется", async () => {
+  const text = "Разбор без маркера и без блока.\nВторая строка разбора.";
+  const trainer = start(recorded([], [text]));
+  const prepared = prepare(trainer);
+  const sessionId = await rehearse(trainer, prepared, "аналитик", "заказчик", "Коротко.");
+
+  assert.equal(trainer.readReview(sessionId)?.text, text);
+  assert.deepEqual(trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец"), []);
+});

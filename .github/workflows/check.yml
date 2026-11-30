@@ -25,6 +25,9 @@ jobs:
         run: npm run typecheck
       - name: Тесты
         run: npm test
+        env:
+          # Единственное место, где Linux-ветка свёртки секрета включена: ADR-0007 её не называет.
+          INTERVIEW_TRAINER_LINUX_SEAL: "1"
 
   check-windows:
     runs-on: windows-latest

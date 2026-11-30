@@ -2,125 +2,146 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "Установка тренажёра",
+    "title": "Тренажёр собеседований",
     "locale": "ru",
     "output": ".archify/architecture/architecture.html",
     "quality_profile": "showcase",
+    "feedback_links": false,
     "repository": {
       "url": "https://github.com/firstBitSportivnaya/interview-trainer.git",
       "provider": "github",
-      "revision": "b721e898a6491257dcd6eb0730cf56e9f27decdb"
+      "revision": "91da71a48bac2484d230eea29f326fa0658ade87"
     }
   },
   "layout": { "mode": "auto" },
   "components": [
     {
-      "id": "owner",
-      "type": "external",
-      "label": "Владелец",
-      "sublabel": "браузер на своей машине",
+      "id": "browser",
+      "type": "frontend",
+      "icon": "person",
+      "label": "Браузер",
+      "sublabel": "владелец, 127.0.0.1",
+      "explanation": "Владелец открывает страницы на своей машине. Веб слушает только 127.0.0.1 и пароль не спрашивает.",
       "sources": [
-        { "path": "src/main.ts", "line": 8, "end_line": 14, "label": "каталог владельца" },
-        { "path": "src/web.ts", "line": 1272, "end_line": 1291, "label": "дверь машины" }
+        { "path": "src/web.ts", "line": 2256, "end_line": 2276, "label": "слушает 127.0.0.1" },
+        { "path": "src/main.ts", "line": 14, "end_line": 17, "label": "адрес в консоли" }
       ]
     },
     {
       "id": "web",
-      "type": "frontend",
+      "type": "backend",
       "label": "Веб",
-      "sublabel": "127.0.0.1",
+      "sublabel": "страницы",
+      "explanation": "Страницы — адаптер над ядром. Загрузка файла проекта тоже входит сюда.",
       "sources": [
-        { "path": "src/main.ts", "line": 14, "end_line": 14, "label": "запуск" },
-        { "path": "src/web.ts", "line": 1214, "end_line": 1255, "label": "сессия и реплика" },
-        { "path": "src/web.ts", "line": 1277, "end_line": 1291, "label": "только эта машина" }
+        { "path": "src/web.ts", "line": 2256, "end_line": 2276, "label": "адаптер ядра" },
+        { "path": "src/web.ts", "line": 1641, "end_line": 1646, "label": "файл проекта" },
+        { "path": "src/main.ts", "line": 14, "end_line": 14, "label": "запуск веба" }
       ]
     },
     {
       "id": "core",
       "type": "backend",
       "label": "Ядро",
-      "sublabel": "сессия и ход",
+      "sublabel": "сессия и досье",
+      "explanation": "Ядро хранит проекты и сессии, на ходе ищет фрагмент и зовёт модель ключом этой сессии.",
       "sources": [
-        { "path": "src/trainer.ts", "line": 10, "end_line": 11, "label": "два протокола" },
-        { "path": "src/trainer.ts", "line": 1864, "end_line": 1874, "label": "ядро владельца" },
-        { "path": "src/trainer.ts", "line": 2139, "end_line": 2147, "label": "речь по ключу" }
+        { "path": "src/trainer.ts", "line": 2077, "end_line": 2083, "label": "открытие ядра" },
+        { "path": "src/trainer.ts", "line": 2376, "end_line": 2386, "label": "вызов по ключу" },
+        { "path": "src/trainer.ts", "line": 2759, "end_line": 2768, "label": "фрагмент хода" }
       ]
     },
     {
-      "id": "catalog",
+      "id": "store",
       "type": "database",
-      "label": "Каталог",
-      "sublabel": "store.sqlite",
+      "label": "Хранилище",
+      "sublabel": "SQLite",
+      "explanation": "Проекты, досье, сессии и ключи лежат в SQLite на машине владельца. Секрет ключа на диске свёрнут средствами ОС.",
       "sources": [
-        { "path": "src/trainer.ts", "line": 372, "end_line": 372, "label": "имя файла" },
-        { "path": "src/trainer.ts", "line": 418, "end_line": 489, "label": "досье и сессии" },
-        { "path": "src/trainer.ts", "line": 1878, "end_line": 1879, "label": "открытие" }
-      ]
-    },
-    {
-      "id": "secret",
-      "type": "security",
-      "label": "Секрет ключа",
-      "sublabel": "средства ОС",
-      "sources": [
-        { "path": "src/trainer.ts", "line": 602, "end_line": 608, "label": "раскрыть секрет" },
-        { "path": "src/os-secret.ts", "line": 180, "end_line": 194, "label": "свёрток ОС" }
+        { "path": "src/trainer.ts", "line": 13, "end_line": 13, "label": "node:sqlite" },
+        { "path": "src/trainer.ts", "line": 2081, "end_line": 2083, "label": "файл хранилища" },
+        { "path": "src/trainer.ts", "line": 2928, "end_line": 2931, "label": "секрет свёрнут" }
       ]
     },
     {
       "id": "fragments",
       "type": "backend",
-      "label": "Индекс фрагмента",
-      "sublabel": "multilingual-e5-small",
+      "label": "Фрагменты",
+      "sublabel": "e5-small, локально",
+      "explanation": "Веса multilingual-e5-small читаются с диска. Пока файла модели нет, ход идёт без фрагмента и сеть не зовётся. Распознанный текст в индекс не входит.",
       "sources": [
-        { "path": "src/main.ts", "line": 11, "end_line": 12, "label": "веса на установке" },
-        { "path": "src/embeddings.ts", "line": 76, "end_line": 88, "label": "локальный порт" },
-        { "path": "src/embeddings.ts", "line": 118, "end_line": 122, "label": "без внешней сети" }
+        { "path": "src/embeddings.ts", "line": 91, "end_line": 99, "label": "каталог весов" },
+        { "path": "src/embeddings.ts", "line": 118, "end_line": 122, "label": "только локальные файлы" },
+        { "path": "src/trainer.ts", "line": 2651, "end_line": 2654, "label": "скан не индексируется" }
       ]
     },
     {
-      "id": "speech",
-      "type": "external",
-      "label": "Речь по ключу",
-      "sublabel": "Anthropic или OpenAI",
+      "id": "scan",
+      "type": "backend",
+      "label": "Распознавание",
+      "sublabel": "tesseract, rus",
+      "explanation": "Скан PDF и картинка отдают байты локальному распознавателю. Чужой службе файл не уходит.",
       "sources": [
-        { "path": "src/model.ts", "line": 67, "end_line": 96, "label": "два адреса" },
-        { "path": "src/model.ts", "line": 116, "end_line": 133, "label": "вызов наружу" }
+        { "path": "src/project-file.ts", "line": 15, "end_line": 19, "label": "чтение вне ядра" },
+        { "path": "src/project-file.ts", "line": 72, "end_line": 76, "label": "pdf и картинка" },
+        { "path": "src/recognize.ts", "line": 54, "end_line": 67, "label": "язык с диска" }
+      ]
+    },
+    {
+      "id": "model",
+      "type": "external",
+      "label": "Модель",
+      "sublabel": "ключ сессии",
+      "explanation": "Реплика уходит по протоколу Anthropic или по протоколу, совместимому с OpenAI. Адрес берётся из ключа.",
+      "sources": [
+        { "path": "src/model.ts", "line": 91, "end_line": 122, "label": "два протокола" }
+      ]
+    },
+    {
+      "id": "proxy",
+      "type": "external",
+      "label": "Прокси",
+      "sublabel": "HTTP, если записан",
+      "explanation": "Один HTTP-прокси на установку. Через него идут вызовы всех ключей, пока он записан.",
+      "sources": [
+        { "path": "src/model.ts", "line": 175, "end_line": 182, "label": "ветка прокси" },
+        { "path": "src/trainer.ts", "line": 2935, "end_line": 2948, "label": "запись прокси" }
       ]
     }
   ],
   "boundaries": [
     {
       "kind": "region",
-      "label": "Установка владельца",
-      "wraps": ["web", "core", "catalog", "secret", "fragments"]
+      "label": "Машина владельца",
+      "wraps": ["browser", "web", "core", "store", "fragments", "scan"]
     }
   ],
   "connections": [
-    { "id": "owner-web", "from": "owner", "to": "web", "label": "страница", "variant": "emphasis" },
-    { "id": "web-core", "from": "web", "to": "core", "label": "сессия и реплика", "variant": "emphasis" },
-    { "id": "core-catalog", "from": "core", "to": "catalog", "label": "досье и сессия" },
-    { "id": "core-secret", "from": "core", "to": "secret", "label": "раскрыть секрет", "variant": "security" },
-    { "id": "core-fragments", "from": "core", "to": "fragments", "label": "если веса на диске" },
-    { "id": "core-speech", "from": "core", "to": "speech", "label": "речь по ключу", "variant": "emphasis" }
+    { "id": "browser-web", "from": "browser", "to": "web", "label": "страницы" },
+    { "id": "web-core", "from": "web", "to": "core", "label": "ход" },
+    { "id": "web-scan", "from": "web", "to": "scan", "label": "скан или картинка" },
+    { "id": "scan-core", "from": "scan", "to": "core", "label": "надпись" },
+    { "id": "core-store", "from": "core", "to": "store", "label": "читает и пишет" },
+    { "id": "core-fragments", "from": "core", "to": "fragments", "label": "если веса на месте" },
+    { "id": "core-model", "from": "core", "to": "model", "label": "без прокси" },
+    { "id": "core-proxy", "from": "core", "to": "proxy", "label": "если прокси записан" },
+    { "id": "proxy-model", "from": "proxy", "to": "model", "label": "к модели" }
   ],
   "cards": [
     {
-      "dot": "emerald",
-      "title": "На установке",
+      "dot": "cyan",
+      "title": "Досье",
       "items": [
-        "Веб слушает только 127.0.0.1",
-        "Каталог — data/store.sqlite",
-        "Индекс фрагмента читает веса с диска и наружу не ходит"
+        "Сессия произносит факты утверждённого досье",
+        "Фрагмент вопрос уточняет и вслух не звучит"
       ]
     },
     {
-      "dot": "rose",
-      "title": "Ключ",
+      "dot": "emerald",
+      "title": "На машине",
       "items": [
-        "Протокола два: родной Anthropic и совместимый с OpenAI",
-        "Секрет в каталоге свёрнут средствами ОС",
-        "С установки уходит только вызов речи"
+        "Шпаргалка проекта в поиск не входит",
+        "Распознанный текст в поиск не входит"
       ]
     }
   ]

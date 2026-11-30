@@ -3,14 +3,17 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-test("README называет запуск, адрес, каталоги и выключенный поиск", () => {
+test("установка называет запуск, адрес, каталоги и выключенный поиск", () => {
+  const install = readFileSync("INSTALL.md", "utf8");
   const readme = readFileSync("README.md", "utf8");
-  assert.match(readme, /npm ci/);
-  assert.match(readme, /npm start/);
-  assert.match(readme, /http:\/\/127\.0\.0\.1:4173/);
-  assert.match(readme, /data\/models\/multilingual-e5-small/);
-  assert.match(readme, /data\/models\/tesseract/);
-  assert.match(readme, /поиск фрагментов выключен/);
+  assert.match(install, /npm ci/);
+  assert.match(install, /npm start/);
+  assert.match(install, /http:\/\/127\.0\.0\.1:4173/);
+  assert.match(install, /data\/models\/multilingual-e5-small/);
+  assert.match(install, /data\/models\/tesseract/);
+  assert.match(install, /поиск фрагментов выключен/);
+  assert.match(readme, /INSTALL\.md/);
+  assert.equal(readme.includes("npm ci"), false);
 });
 
 test("скрипт загрузки не входит в npm run verify", () => {

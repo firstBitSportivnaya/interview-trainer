@@ -2,8 +2,8 @@
  * Секрет ключа средствами ОС.
  * Windows пишет в хранилище свёрток DPAPI текущей учётной записи.
  * macOS пишет в хранилище только ссылку, а сам секрет кладёт в keychain.
- * Linux, где гоняет проверка, держит ключ свёртки в файле 0600 этой учётной записи:
- * в хранилище снова нет открытого секрета. Чужой свёрток секретом не становится.
+ * Linux ADR-0007 не называет: ветка свёртки включается только флагом проверки
+ * INTERVIEW_TRAINER_LINUX_SEAL и установкой не используется. Чужой свёрток секретом не становится.
  */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -14,8 +14,18 @@ import { Worker } from "node:worker_threads";
 const DPAPI_PREFIX = "sealed:dpapi:";
 const KEYCHAIN_PREFIX = "sealed:keychain:";
 const LINUX_PREFIX = "sealed:linux:";
+/**
+ * Флаг проверки. ADR-0007 называет только Windows и macOS:
+ * установка на Linux этим путём секрет не пишет.
+ */
+const LINUX_FLAG = "INTERVIEW_TRAINER_LINUX_SEAL";
 const LINUX_KEY = join(tmpdir(), "interview-trainer-seal.key");
 const CAPACITY = 65_536;
+
+/** Ветка Linux доступна только проверке, которая включила флаг. */
+function linuxSealEnabled(): boolean {
+  return process.platform === "linux" && process.env[LINUX_FLAG] === "1";
+}
 
 type SecretWorker = {
   worker: Worker;
@@ -156,7 +166,7 @@ export function isSealedSecret(stored: string): boolean {
  * На macOS учётная запись keychain новая на каждый секрет: чужой каталог с тем же id ключа её не затирает.
  */
 export function sealSecret(secret: string): string {
-  if (process.platform === "linux") {
+  if (linuxSealEnabled()) {
     return sealLinux(secret);
   }
   const platform = requirePlatform();
@@ -183,7 +193,7 @@ export function sealSecret(secret: string): string {
  */
 export function openSecret(stored: string): string | undefined {
   if (stored.startsWith(LINUX_PREFIX)) {
-    return process.platform === "linux" ? openLinux(stored) : undefined;
+    return linuxSealEnabled() ? openLinux(stored) : undefined;
   }
   const platform = process.platform;
   if (platform === "win32" && stored.startsWith(DPAPI_PREFIX)) {
