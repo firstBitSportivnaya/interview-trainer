@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { after, test } from "node:test";
 
 import {
@@ -226,7 +226,8 @@ test("секрет ключа и реплика команды остаются 
   const store = scenarioStoreDirectory();
   directories.push(store);
   const fromRepo = relative(resolve(process.cwd()), resolve(store));
-  assert.equal(fromRepo.startsWith(".."), true);
+  // Другой диск Windows: relative отдаёт абсолютный путь, и это тоже «вне репозитория».
+  assert.equal(fromRepo.startsWith("..") || isAbsolute(fromRepo), true);
   assert.equal(installationDirectory(), join(process.cwd(), "data"));
 });
 

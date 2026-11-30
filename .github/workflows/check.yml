@@ -28,3 +28,18 @@ jobs:
         env:
           # Единственное место, где Linux-ветка свёртки секрета включена: ADR-0007 её не называет.
           INTERVIEW_TRAINER_LINUX_SEAL: "1"
+
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          # Процессору CUDA не нужна; без флага скрипт тянет её с GitHub.
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+      - name: Проверки
+        run: npm run verify
