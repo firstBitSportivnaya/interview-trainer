@@ -3389,7 +3389,7 @@ test("обрыв потока вопроса останавливает моде
   }
 });
 
-test("сессия не открывается без досье, без ключа и не на стороне заказчика", async () => {
+test("сессия не открывается без досье, без ключа и с чужим голосом", async () => {
   const directory = tempDirectory();
   const trainer = openTrainer(directory);
   opened.push(trainer);
@@ -3464,7 +3464,7 @@ test("сессия не открывается без досье, без клю�
       body: new URLSearchParams({ side: "внутренняя команда", character: "Анна", role: "аналитик", keyId }),
     });
     const wrongSidePage = await wrongSide.text();
-    assert.equal(wrongSidePage.includes("Сессия этой страницы открывается на стороне заказчика."), true);
+    assert.equal(wrongSidePage.includes("Выберите голос внутренней команды."), true);
     assert.equal(trainer.listOpenSessions().length, 0);
 
     const wrongRole = await fetch(`${base}/cases/${saved.caseRecord.id}/session`, {
@@ -3913,6 +3913,78 @@ test("первый вопрос открывает только POST, GET мод
     assert.equal(missingGet.status, 404);
     await missingGet.text();
     assert.equal(calls, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("веб открывает сессию внутренней команды и не пускает на неё голос заказчика", async () => {
+  const trainer = start(tempDirectory());
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Внутренняя команда", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  assert.ok(
+    trainer.approveDossier({
+      caseId: saved.caseRecord.id,
+      material: "Склад принимает паллеты.",
+      serviceLayer: "Маржа подрядчика 12%.",
+      crib: "",
+    }).ok,
+  );
+  const server = await startWeb(trainer);
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { "content-type": "application/x-www-form-urlencoded", origin: base };
+
+    const page = await (await fetch(`${base}/cases/${saved.caseRecord.id}`)).text();
+    assert.equal(page.includes("внутренняя команда"), true);
+    assert.equal(page.includes("руководитель проекта"), true);
+    assert.equal(page.includes("функциональный архитектор"), true);
+
+    const opened = await fetch(`${base}/cases/${saved.caseRecord.id}/session`, {
+      method: "POST",
+      redirect: "manual",
+      headers,
+      body: new URLSearchParams({
+        side: "внутренняя команда",
+        character: "функциональный архитектор",
+        role: "аналитик",
+        keyId,
+      }),
+    });
+    assert.equal(opened.status, 303);
+    const session = trainer.listOpenSessions()[0];
+    assert.ok(session);
+    assert.equal(session.side, "внутренняя команда");
+    assert.equal(session.character, "функциональный архитектор");
+    assert.equal(new URL(opened.headers.get("location") ?? "", base).pathname, `/sessions/${session.id}`);
+
+    const wrong = await fetch(`${base}/cases/${saved.caseRecord.id}/session`, {
+      method: "POST",
+      redirect: "manual",
+      headers,
+      body: new URLSearchParams({
+        side: "внутренняя команда",
+        character: "Анна",
+        role: "разработчик",
+        keyId,
+      }),
+    });
+    assert.equal(wrong.status, 303);
+    const wrongPage = await (await fetch(`${base}${wrong.headers.get("location") ?? ""}`)).text();
+    assert.equal(wrongPage.includes("Выберите голос внутренней команды."), true);
+    assert.equal(trainer.listOpenSessions().length, 1);
   } finally {
     await close(server);
   }
