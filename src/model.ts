@@ -28,12 +28,15 @@ export type ModelFailureDetail = "unreachable" | "proxy" | "auth" | "name" | "bu
 export class ModelFailure extends Error {
   readonly reason: "timeout" | "model";
   readonly detail?: ModelFailureDetail;
+  /** Статус ответа, если сбой пришёл от протокола. В журнал идёт только число. */
+  readonly status?: number;
 
-  constructor(reason: "timeout" | "model", detail?: ModelFailureDetail) {
+  constructor(reason: "timeout" | "model", detail?: ModelFailureDetail, status?: number) {
     super(reason);
     this.name = "ModelFailure";
     this.reason = reason;
     this.detail = detail;
+    this.status = status;
   }
 }
 
@@ -98,30 +101,62 @@ export function liveModel(options: LiveModelOptions = {}): ModelPort {
       const messages = call.messages.map((message) => ({ role: message.role, content: message.text }));
       const maxTokens = call.maxTokens ?? REPLY_TOKENS;
       if (call.protocol === "anthropic") {
-        return streamReply(
-          endpoint(call.baseAddress, "/v1/messages"),
-          {
-            "x-api-key": call.secret,
-            "anthropic-version": ANTHROPIC_VERSION,
-          },
+        return withFailureLog(
+          streamReply(
+            endpoint(call.baseAddress, "/v1/messages"),
+            {
+              "x-api-key": call.secret,
+              "anthropic-version": ANTHROPIC_VERSION,
+            },
+            { model: call.modelName, max_tokens: maxTokens, stream: true, messages },
+            anthropicPiece,
+            timeoutMs,
+            signal,
+            call.proxyUrl,
+          ),
+          call.protocol,
+        );
+      }
+      return withFailureLog(
+        streamReply(
+          endpoint(call.baseAddress, "/v1/chat/completions"),
+          { authorization: `Bearer ${call.secret}` },
           { model: call.modelName, max_tokens: maxTokens, stream: true, messages },
-          anthropicPiece,
+          openaiPiece,
           timeoutMs,
           signal,
           call.proxyUrl,
-        );
-      }
-      return streamReply(
-        endpoint(call.baseAddress, "/v1/chat/completions"),
-        { authorization: `Bearer ${call.secret}` },
-        { model: call.modelName, max_tokens: maxTokens, stream: true, messages },
-        openaiPiece,
-        timeoutMs,
-        signal,
-        call.proxyUrl,
+        ),
+        call.protocol,
       );
     },
   };
+}
+
+/**
+ * Строка журнала сбоя: время, протокол и что случилось.
+ * Секрета, тела ответа и текста досье здесь нет — только число или класс.
+ */
+function failureLogLine(protocol: Protocol, failure: ModelFailure): string {
+  const what =
+    failure.status !== undefined
+      ? `HTTP ${failure.status}`
+      : failure.reason === "timeout"
+        ? "timeout"
+        : (failure.detail ?? "model");
+  return `${new Date().toISOString()} ${protocol} ${what}`;
+}
+
+/** Одна строка в stderr на сбой вызова. Успешный вызов строку не пишет. */
+async function* withFailureLog(stream: AsyncIterable<string>, protocol: Protocol): AsyncGenerator<string> {
+  try {
+    yield* stream;
+  } catch (error) {
+    if (error instanceof ModelFailure) {
+      console.error(failureLogLine(protocol, error));
+    }
+    throw error;
+  }
 }
 
 async function* rejectedProtocol(): AsyncGenerator<string> {
@@ -195,7 +230,7 @@ async function* streamReply(
     const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
     if (!response.ok || !response.body || !contentType.includes("text/event-stream")) {
       const detail = await failureDetail(response);
-      throw new ModelFailure("model", detail);
+      throw new ModelFailure("model", detail, response.status);
     }
 
     let stopped = false;
