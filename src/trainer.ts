@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   constants,
@@ -408,7 +408,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 3;
+export const STORE_VERSION = 4;
 const SESSION_COLUMNS = "id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at";
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
@@ -557,6 +557,8 @@ function schemaSql(): string {
       model_name TEXT NOT NULL
     ) STRICT;
 
+    ${FRAGMENT_CACHE_SQL}
+
     CREATE INDEX IF NOT EXISTS session_fragments_session
       ON session_fragments(session_id);
 
@@ -619,6 +621,25 @@ const LATE_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS dossiers_case ON dossiers(case_id);
   CREATE INDEX IF NOT EXISTS preparation_notes_triple
     ON preparation_notes(case_id, role, executor_id);
+`;
+
+/**
+ * Кэш векторов по хешу текста файла и имени модели.
+ * Векторы чужой модели или изменившегося текста в поиск не входят.
+ */
+const FRAGMENT_CACHE_SQL = `
+  CREATE TABLE IF NOT EXISTS fragment_cache (
+    id TEXT PRIMARY KEY,
+    text_hash TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('fragment', 'edge')),
+    layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer')),
+    body TEXT NOT NULL,
+    vector TEXT NOT NULL
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS fragment_cache_key
+    ON fragment_cache(text_hash, model_name, kind);
 `;
 
 function isProtocol(value: string): value is Protocol {
@@ -914,6 +935,12 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
     version: 3,
     apply(database) {
       database.exec(LATE_INDEXES_SQL);
+    },
+  },
+  {
+    version: 4,
+    apply(database) {
+      database.exec(FRAGMENT_CACHE_SQL);
     },
   },
 ];
@@ -2725,6 +2752,79 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     return embedRows(file.layer, bodies);
   }
 
+  /** Хеш текста файла. Новый текст, слой или имя файла дают новый набор векторов. */
+  function fileHash(file: { name: string; layer: DossierLayerName; text: string }): string {
+    return createHash("sha256").update(`${file.layer}\n${file.name}\n${file.text}`).digest("hex");
+  }
+
+  function readCachedRows(hash: string, modelName: string, kind: "fragment" | "edge"): IndexedRow[] | undefined {
+    const rows = database
+      .prepare(
+        "SELECT layer, body, vector FROM fragment_cache WHERE text_hash = ? AND model_name = ? AND kind = ? ORDER BY rowid",
+      )
+      .all(hash, modelName, kind) as Row[];
+    if (rows.length === 0) {
+      return undefined;
+    }
+    const cached: IndexedRow[] = [];
+    for (const row of rows) {
+      const layer = textColumn(row, "layer");
+      const vector = readStoredVector(textColumn(row, "vector"));
+      if ((layer !== "material" && layer !== "serviceLayer") || !vector) {
+        continue;
+      }
+      cached.push({ layer, body: textColumn(row, "body"), vector });
+    }
+    return cached.length > 0 ? cached : undefined;
+  }
+
+  function writeCachedRows(
+    hash: string,
+    modelName: string,
+    kind: "fragment" | "edge",
+    rows: readonly IndexedRow[],
+  ): void {
+    inTransaction(database, () => {
+      const known = database
+        .prepare("SELECT id FROM fragment_cache WHERE text_hash = ? AND model_name = ? AND kind = ? LIMIT 1")
+        .get(hash, modelName, kind);
+      if (known) {
+        return;
+      }
+      const insert = database.prepare(
+        "INSERT INTO fragment_cache (id, text_hash, model_name, kind, layer, body, vector) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const row of rows) {
+        insert.run(randomUUID(), hash, modelName, kind, row.layer, row.body, JSON.stringify(row.vector));
+      }
+    });
+  }
+
+  /**
+   * Векторы файла из кэша или заново.
+   * Расчёт идёт вне транзакции хранилища: короткая запись кэша случается только после него.
+   */
+  async function cachedRows(
+    file: { name: string; layer: DossierLayerName; text: string },
+    kind: "fragment" | "edge",
+    compute: () => Promise<IndexedRow[] | undefined>,
+  ): Promise<IndexedRow[] | undefined> {
+    if (!embeddings || (file.layer !== "material" && file.layer !== "serviceLayer")) {
+      return undefined;
+    }
+    const modelName = embeddingModelName(embeddings);
+    const hash = fileHash(file);
+    const cached = readCachedRows(hash, modelName, kind);
+    if (cached) {
+      return cached;
+    }
+    const rows = await compute();
+    if (rows && rows.length > 0) {
+      writeCachedRows(hash, modelName, kind, rows);
+    }
+    return rows;
+  }
+
   /**
    * Считает векторы текстов, с которыми открыта сессия, вне транзакции.
    * Файл входит в поиск только полным набором. Пустой текст, обрыв, ноль и чужая длина готовыми не считаются.
@@ -2761,11 +2861,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         continue;
       }
       try {
-        const complete = await vectorsOfFile(file);
+        const complete = await cachedRows(file, "fragment", () => vectorsOfFile(file));
         if (complete) {
           rows.push(...complete);
         }
-        const edges = await edgesOfFile(file);
+        const edges = await cachedRows(file, "edge", () => edgesOfFile(file));
         if (edges) {
           edgeRows.push(...edges);
         }
