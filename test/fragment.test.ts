@@ -885,3 +885,153 @@ test("распознанный скан в поиск этой поставки 
   assert.equal(prompt.includes(PALLET), true);
   assert.equal(prompt.includes(RECOGNIZED_SCAN), false);
 });
+
+function countingEmbeddings(counter: { passages: number }): EmbeddingPort {
+  const base = scriptedEmbeddings();
+  return {
+    async embed(text, role) {
+      if (role === "passage") {
+        counter.passages += 1;
+      }
+      return base.embed(text, role);
+    },
+  };
+}
+
+test("векторы файла кэшируются по тексту и модели", async () => {
+  const calls: ModelCall[] = [];
+  const directory = tempDirectory();
+  const counter = { passages: 0 };
+  const trainer = openTrainer(directory, recorded(calls), countingEmbeddings(counter));
+  opened.push(trainer);
+  const prepared = prepare(trainer);
+  addFile(trainer, prepared.caseId, "places.txt", "material", PALLET);
+
+  const first = openCustomer(trainer, prepared);
+  assert.ok(first.ok);
+  await take(trainer.openingQuestion(first.session.id));
+  const afterFirst = counter.passages;
+  assert.equal(afterFirst > 0, true);
+  assert.equal((calls[0]?.messages[0]?.text ?? "").includes(PALLET), true);
+
+  const second = trainer.openSession({
+    caseId: prepared.caseId,
+    dossierId: prepared.dossierId,
+    side: "заказчик",
+    character: "заказчик",
+    role: "разработчик",
+    executorId: "владелец",
+    keyId: prepared.keyId,
+  });
+  assert.ok(second.ok);
+  await take(trainer.openingQuestion(second.session.id));
+  assert.equal(counter.passages, afterFirst);
+  assert.equal((calls[1]?.messages[0]?.text ?? "").includes(PALLET), true);
+});
+
+test("изменённый текст файла считает векторы заново", async () => {
+  const calls: ModelCall[] = [];
+  const directory = tempDirectory();
+  const counter = { passages: 0 };
+  const trainer = openTrainer(directory, recorded(calls), countingEmbeddings(counter));
+  opened.push(trainer);
+  const prepared = prepare(trainer);
+  addFile(trainer, prepared.caseId, "places.txt", "material", PALLET);
+
+  const first = openCustomer(trainer, prepared);
+  assert.ok(first.ok);
+  await take(trainer.openingQuestion(first.session.id));
+  const afterFirst = counter.passages;
+
+  addFile(trainer, prepared.caseId, "places.txt", "material", LATE);
+  const second = trainer.openSession({
+    caseId: prepared.caseId,
+    dossierId: prepared.dossierId,
+    side: "заказчик",
+    character: "заказчик",
+    role: "разработчик",
+    executorId: "владелец",
+    keyId: prepared.keyId,
+  });
+  assert.ok(second.ok);
+  await take(trainer.openingQuestion(second.session.id));
+
+  assert.equal(counter.passages > afterFirst, true);
+  const prompt = calls[1]?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes(LATE), true);
+  assert.equal(prompt.includes(PALLET), false);
+});
+
+test("другое имя модели не берёт прежние векторы", async () => {
+  const calls: ModelCall[] = [];
+  const directory = tempDirectory();
+  const first = openTrainer(directory, recorded(calls), scriptedEmbeddings());
+  opened.push(first);
+  const prepared = prepare(first);
+  addFile(first, prepared.caseId, "places.txt", "material", PALLET);
+  const openedSession = openCustomer(first, prepared);
+  assert.ok(openedSession.ok);
+  await take(first.openingQuestion(openedSession.session.id));
+  first.close();
+
+  const counter = { passages: 0 };
+  const base = scriptedEmbeddings();
+  const other: EmbeddingPort = {
+    modelName: "другая-модель",
+    async embed(text, role) {
+      if (role === "passage") {
+        counter.passages += 1;
+      }
+      return base.embed(text, role);
+    },
+  };
+  const second = openTrainer(directory, recorded(calls), other);
+  opened.push(second);
+  calls.length = 0;
+  await take(second.reply(openedSession.session.id, "Задай вопрос про приёмку."));
+
+  assert.equal(counter.passages > 0, true);
+  const prompt = calls[0]?.messages[0]?.text ?? "";
+  assert.equal(prompt.includes(PALLET), true);
+});
+
+test("расчёт векторов не держит транзакцию хранилища", async () => {
+  const directory = tempDirectory();
+  const calls: ModelCall[] = [];
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered = (): void => {};
+  const enteredPromise = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const base = scriptedEmbeddings();
+  const slow: EmbeddingPort = {
+    async embed(text, role) {
+      if (role === "passage") {
+        entered();
+        await gate;
+      }
+      return base.embed(text, role);
+    },
+  };
+  const trainer = openTrainer(directory, recorded(calls), slow);
+  opened.push(trainer);
+  const prepared = prepare(trainer);
+  addFile(trainer, prepared.caseId, "places.txt", "material", PALLET);
+  const openedSession = openCustomer(trainer, prepared);
+  assert.ok(openedSession.ok);
+
+  const pending = take(trainer.openingQuestion(openedSession.session.id));
+  await enteredPromise;
+  const other = new DatabaseSync(join(directory, "store.sqlite"));
+  try {
+    other.exec("CREATE TABLE probe (id INTEGER)");
+    other.exec("DROP TABLE probe");
+  } finally {
+    other.close();
+  }
+  release();
+  await pending;
+});
