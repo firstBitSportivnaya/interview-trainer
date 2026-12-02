@@ -232,3 +232,22 @@ test("копия до шага не оставляет открытый секр
   assert.equal(readFileSync(join(directory, "store.sqlite")).includes(needle), false);
   assert.equal(existsSync(`${backup}.partial`), false);
 });
+
+test("хранилище без колонки хвоста открывается, и список ключей работает", () => {
+  const directory = tempDirectory();
+  seed(directory);
+
+  const database = new DatabaseSync(join(directory, "store.sqlite"));
+  database.exec(`
+    ALTER TABLE keys DROP COLUMN secret_tail;
+    PRAGMA user_version = 3;
+  `);
+  database.close();
+
+  const trainer = start(directory);
+  const keys = trainer.listKeys();
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0]?.secretPreview, "••••");
+  trainer.close();
+  assert.equal(version(directory), STORE_VERSION);
+});

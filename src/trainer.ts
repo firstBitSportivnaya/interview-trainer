@@ -408,7 +408,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 3;
+export const STORE_VERSION = 4;
 const SESSION_COLUMNS = "id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at";
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
@@ -504,7 +504,8 @@ function schemaSql(): string {
       protocol TEXT NOT NULL,
       base_address TEXT NOT NULL,
       model_name TEXT NOT NULL,
-      secret TEXT NOT NULL
+      secret TEXT NOT NULL,
+      secret_tail TEXT NOT NULL DEFAULT ''
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS assignments (
@@ -647,11 +648,13 @@ function profileExecutorId(executorId: string | undefined): string {
   return (executorId ?? OWNER_EXECUTOR_ID).trim() || OWNER_EXECUTOR_ID;
 }
 
-function secretPreview(secret: string): string {
-  if (secret.length <= 4) {
-    return "••••";
-  }
-  return `••••${secret.slice(-4)}`;
+/** Хвост секрета для показа. Пишется при сохранении: список ключей секрет не расшифровывает. */
+function keyTail(secret: string): string {
+  return secret.length > 4 ? secret.slice(-4) : "";
+}
+
+function tailPreview(tail: string): string {
+  return tail ? `••••${tail}` : "••••";
 }
 
 const PROXY_FLAG = "proxy";
@@ -690,16 +693,6 @@ function revealSecret(stored: string): string | undefined {
     return stored;
   }
   return openSecret(stored);
-}
-
-function toSummary(key: StoredKey): KeySummary {
-  return {
-    id: key.id,
-    protocol: key.protocol,
-    baseAddress: key.baseAddress,
-    modelName: key.modelName,
-    secretPreview: secretPreview(key.secret),
-  };
 }
 
 function isStoredKey(value: unknown): value is StoredKey {
@@ -914,6 +907,12 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
     version: 3,
     apply(database) {
       database.exec(LATE_INDEXES_SQL);
+    },
+  },
+  {
+    version: 4,
+    apply(database) {
+      addTextColumn(database, "keys", "secret_tail");
     },
   },
 ];
@@ -2010,7 +2009,7 @@ function sameStoredKey(row: Row, key: StoredKey): boolean {
 function importKeys(database: DatabaseSync, keys: readonly StoredKey[]): void {
   const find = database.prepare("SELECT protocol, base_address, model_name, secret FROM keys WHERE id = ?");
   const insert = database.prepare(
-    "INSERT INTO keys (id, protocol, base_address, model_name, secret) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO keys (id, protocol, base_address, model_name, secret, secret_tail) VALUES (?, ?, ?, ?, ?, ?)",
   );
   for (const key of keys) {
     const row = find.get(key.id) as Row | undefined;
@@ -2020,7 +2019,7 @@ function importKeys(database: DatabaseSync, keys: readonly StoredKey[]): void {
       }
       continue;
     }
-    insert.run(key.id, key.protocol, key.baseAddress, key.modelName, sealSecret(key.secret));
+    insert.run(key.id, key.protocol, key.baseAddress, key.modelName, sealSecret(key.secret), keyTail(key.secret));
   }
 }
 
@@ -2045,14 +2044,14 @@ function hasPlaintextSecret(database: DatabaseSync): boolean {
 /** Сворачивает открытый секрет прошлого хранилища. Уже свёрнутую колонку не трогает. */
 function sealPlaintextSecrets(database: DatabaseSync): void {
   const rows = database.prepare("SELECT id, secret FROM keys").all() as Row[];
-  const update = database.prepare("UPDATE keys SET secret = ? WHERE id = ?");
+  const update = database.prepare("UPDATE keys SET secret = ?, secret_tail = ? WHERE id = ?");
   for (const row of rows) {
     const stored = textColumn(row, "secret");
     if (isSealedSecret(stored)) {
       continue;
     }
     const id = textColumn(row, "id");
-    update.run(sealSecret(stored), id);
+    update.run(sealSecret(stored), keyTail(stored), id);
   }
 }
 
@@ -3112,8 +3111,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
 
       const id = randomUUID();
       database
-        .prepare("INSERT INTO keys (id, protocol, base_address, model_name, secret) VALUES (?, ?, ?, ?, ?)")
-        .run(id, protocol, baseAddress, modelName, sealSecret(secret));
+        .prepare(
+          "INSERT INTO keys (id, protocol, base_address, model_name, secret, secret_tail) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(id, protocol, baseAddress, modelName, sealSecret(secret), keyTail(secret));
       return { ok: true };
     },
 
@@ -3155,24 +3156,23 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       return visibleProxy(open);
     },
 
-    /** Возвращает сохранённые ключи без секрета целиком. */
+    /** Возвращает сохранённые ключи без секрета целиком. Секрет не расшифровывается: хвост записан при сохранении. */
     listKeys(): KeySummary[] {
       const rows = database
-        .prepare("SELECT id, protocol, base_address, model_name, secret FROM keys ORDER BY rowid")
+        .prepare("SELECT id, protocol, base_address, model_name, secret_tail FROM keys ORDER BY rowid")
         .all() as Row[];
       return rows.map((row) => {
-        const stored = readStoredKey(row, databaseFile);
-        const secret = revealSecret(stored.secret);
-        if (secret === undefined) {
-          return {
-            id: stored.id,
-            protocol: stored.protocol,
-            baseAddress: stored.baseAddress,
-            modelName: stored.modelName,
-            secretPreview: "••••",
-          };
+        const protocol = textColumn(row, "protocol");
+        if (!isProtocol(protocol)) {
+          throw new Error("Список ключей повреждён");
         }
-        return toSummary({ ...stored, secret });
+        return {
+          id: textColumn(row, "id"),
+          protocol,
+          baseAddress: textColumn(row, "base_address"),
+          modelName: textColumn(row, "model_name"),
+          secretPreview: tailPreview(textColumn(row, "secret_tail")),
+        };
       });
     },
 
