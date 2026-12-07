@@ -19,12 +19,22 @@ const LINUX_PREFIX = "sealed:linux:";
  * установка на Linux этим путём секрет не пишет.
  */
 const LINUX_FLAG = "INTERVIEW_TRAINER_LINUX_SEAL";
-const LINUX_KEY = join(tmpdir(), "interview-trainer-seal.key");
+/**
+ * Путь ключа свёртки проверки. У установки ключ один на учётную запись; проверка
+ * задаёт свой, потому что файлы проверки идут параллельно: удалённый или подменённый
+ * общий ключ ломает свёртку соседнего файла.
+ */
+const LINUX_KEY_PATH = "INTERVIEW_TRAINER_LINUX_SEAL_KEY";
 const CAPACITY = 65_536;
 
 /** Ветка Linux доступна только проверке, которая включила флаг. */
 function linuxSealEnabled(): boolean {
   return process.platform === "linux" && process.env[LINUX_FLAG] === "1";
+}
+
+/** Ключ свёртки по умолчанию лежит в каталоге временных файлов учётной записи. */
+function linuxKeyPath(): string {
+  return process.env[LINUX_KEY_PATH] ?? join(tmpdir(), "interview-trainer-seal.key");
 }
 
 type SecretWorker = {
@@ -103,27 +113,28 @@ function isMissing(error: unknown, code: string): boolean {
 
 /** Ключ свёртки этой учётной записи. Соседний процесс не подменяет уже созданный файл. */
 function linuxAccountKey(): Buffer {
+  const keyPath = linuxKeyPath();
   try {
-    return readFileSync(LINUX_KEY);
+    return readFileSync(keyPath);
   } catch (error) {
     if (!isMissing(error, "ENOENT")) {
       throw error;
     }
   }
   const key = randomBytes(32);
-  const temporary = `${LINUX_KEY}.${randomUUID()}`;
+  const temporary = `${keyPath}.${randomUUID()}`;
   writeFileSync(temporary, key, { mode: 0o600 });
   try {
-    linkSync(temporary, LINUX_KEY);
+    linkSync(temporary, keyPath);
   } catch (error) {
     unlinkSync(temporary);
     if (isMissing(error, "EEXIST")) {
-      return readFileSync(LINUX_KEY);
+      return readFileSync(keyPath);
     }
     throw error;
   }
   unlinkSync(temporary);
-  chmodSync(LINUX_KEY, 0o600);
+  chmodSync(keyPath, 0o600);
   return key;
 }
 
