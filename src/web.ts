@@ -1025,17 +1025,30 @@ function sessionScript(sessionId: string, needsOpening: boolean): string {
     openFirst();`
         : ""
     }
+    async function refreshTranscript() {
+      try {
+        const response = await fetch(window.location.pathname, { headers: { accept: "text/html" } });
+        if (!response.ok) return;
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        const fresh = doc.getElementById("transcript") ?? doc.getElementById("empty-transcript");
+        const current = document.getElementById("transcript") ?? document.getElementById("empty-transcript");
+        if (fresh && current) current.replaceWith(document.importNode(fresh, true));
+      } catch {}
+    }
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (asking) return;
       asking = true;
-      const question = field.value;
       const body = new URLSearchParams(new FormData(form));
       fetch(form.action, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/event-stream" },
         body,
       }).then(async (response) => {
+        if (!response.ok) {
+          live.textContent = "Ход не принят: ответ сервера " + response.status + ".";
+          return;
+        }
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let pending = "";
@@ -1052,14 +1065,13 @@ function sessionScript(sessionId: string, needsOpening: boolean): string {
           });
         }
         if (!failed) {
-          remember("Исполнитель", question, "реплика");
-          const answer = live.textContent;
           live.textContent = "";
-          remember("Персонаж", answer, "ответ");
           field.value = "";
         }
-        asking = false;
+        await refreshTranscript();
       }).catch(() => {
+        live.textContent = "Ход не принят: связь с установкой прервалась.";
+      }).finally(() => {
         asking = false;
       });
     });
