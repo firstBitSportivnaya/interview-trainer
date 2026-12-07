@@ -17,6 +17,8 @@ const ANTHROPIC_VERSION = "2023-06-01";
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** Незавершённый кадр длиннее этого отбрасывается. Предел — 64 КиБ. */
 const FRAME_LIMIT = 64 * 1024;
+/** Сколько раз повторять просьбу подождать. 401 не повторяется. */
+const BUSY_ATTEMPTS = 3;
 
 /**
  * Класс сбоя без текста поставщика.
@@ -163,6 +165,35 @@ async function* rejectedProtocol(): AsyncGenerator<string> {
   throw new ModelFailure("model");
 }
 
+/** Пауза из Retry-After: секунды или дата. Нет значения — повтора нет. */
+function retryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, at - Date.now());
+}
+
+/** Ждёт паузу или отмену вызова. Простой вызова паузу не обрывает: отмена не сбой. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    if (signal.aborted) {
+      finish();
+      return;
+    }
+    timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
 function endpoint(baseAddress: string, path: string): string {
   return `${baseAddress.trim().replace(/\/+$/, "")}${path}`;
 }
@@ -205,25 +236,37 @@ async function* streamReply(
   const signal = AbortSignal.any([caller, idle.signal]);
   try {
     let response: Response;
-    try {
-      const payload = JSON.stringify(body);
-      response = proxyUrl
-        ? await proxyFetch(url, headers, payload, signal, proxyUrl)
-        : await fetch(url, {
-            method: "POST",
-            headers: { ...headers, "content-type": "application/json" },
-            body: payload,
-            signal,
-          });
-    } catch (error) {
-      const failure = failureFor(error, caller, idle.signal);
-      if (failure) {
-        if (failure.detail) throw failure;
-        if (proxyUrl && failure.reason === "model") throw new ModelFailure("model", "proxy");
-        if (failure.reason === "model" && unreachable(error)) throw new ModelFailure("model", "unreachable");
-        throw failure;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const payload = JSON.stringify(body);
+        response = proxyUrl
+          ? await proxyFetch(url, headers, payload, signal, proxyUrl)
+          : await fetch(url, {
+              method: "POST",
+              headers: { ...headers, "content-type": "application/json" },
+              body: payload,
+              signal,
+            });
+      } catch (error) {
+        const failure = failureFor(error, caller, idle.signal);
+        if (failure) {
+          if (failure.detail) throw failure;
+          if (proxyUrl && failure.reason === "model") throw new ModelFailure("model", "proxy");
+          if (failure.reason === "model" && unreachable(error)) throw new ModelFailure("model", "unreachable");
+          throw failure;
+        }
+        return;
       }
-      return;
+
+      if (response.status !== 429 || attempt >= BUSY_ATTEMPTS) break;
+      const wait = retryAfterMs(response.headers.get("retry-after"));
+      if (wait === undefined) break;
+      await response.body?.cancel().catch(() => undefined);
+      // Пауза перед повтором — не тишина вызова: простой считается заново после неё.
+      idle.stop();
+      await pause(wait, caller);
+      if (caller.aborted) return;
+      idle.activity();
     }
 
     idle.activity();

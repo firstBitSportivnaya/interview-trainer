@@ -9,7 +9,7 @@
     "start": "node src/main.ts",
     "fetch-models": "node scripts/fetch-models.mjs",
     "character": "node src/character-scenarios.ts",
-    "test": "node --test",
+    "test": "node scripts/run-tests.mjs",
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && npm test"
   },
