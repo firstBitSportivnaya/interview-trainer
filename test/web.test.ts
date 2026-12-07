@@ -3267,7 +3267,8 @@ test("отказ модели и таймаут видны отдельно от
     assert.equal(failedTranscript.includes("Модель вернула ошибку."), false);
     assert.equal(failedTranscript.includes("сбой"), true);
     assert.match(failedPage, /<textarea name="line" required>сбой<\/textarea>/);
-    assert.match(failedPage, /if \(!failed\) \{\s*remember\("Исполнитель", question, "реплика"\);[\s\S]*field\.value = "";/);
+    assert.match(failedPage, /if \(!response\.ok\) \{[\s\S]*?Ход не принят/);
+    assert.match(failedPage, /await refreshTranscript\(\);/);
     assert.equal(calls.includes("таймаут"), true);
     assert.equal(calls.includes("сбой"), true);
     const answered = await ask("ещё раз");
@@ -3985,6 +3986,98 @@ test("веб открывает сессию внутренней команды
     const wrongPage = await (await fetch(`${base}${wrong.headers.get("location") ?? ""}`)).text();
     assert.equal(wrongPage.includes("Выберите голос внутренней команды."), true);
     assert.equal(trainer.listOpenSessions().length, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("сбой персонажа оставляет реплику исполнителя и показывает её без перезагрузки", async () => {
+  let calls = 0;
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete() {
+      calls += 1;
+      if (calls === 1) {
+        yield "Склад принимает паллеты.";
+        return;
+      }
+      throw new ModelFailure("model");
+    },
+  });
+  opened.push(trainer);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Сбой реплики", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  const approved = trainer.approveDossier({
+    caseId: saved.caseRecord.id,
+    material: "Склад принимает паллеты.",
+    serviceLayer: "",
+    crib: "",
+  });
+  assert.ok(approved.ok);
+  const session = trainer.openSession({
+    caseId: saved.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(session.ok);
+
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { "content-type": "application/x-www-form-urlencoded", origin: base };
+    const ask = (line: string) =>
+      fetch(`${base}/sessions/${session.session.id}/ask`, {
+        method: "POST",
+        headers: { ...headers, accept: "text/event-stream" },
+        body: new URLSearchParams({ line }),
+      });
+    const transcriptOf = (page: string) => page.match(/<ol id="transcript">[\s\S]*?<\/ol>/)?.[0] ?? "";
+
+    await (await ask("Первый вопрос")).text();
+    const afterAnswer = await (await fetch(`${base}/sessions/${session.session.id}`)).text();
+    const answered = transcriptOf(afterAnswer);
+    assert.equal(answered.includes("Первый вопрос"), true);
+    assert.equal(answered.includes("Склад принимает паллеты."), true);
+
+    const failed = await ask("Второй вопрос");
+    const failedBody = await failed.text();
+    assert.equal(failedBody.includes("event: failure"), true);
+    assert.equal(failedBody.includes("Склад принимает паллеты."), false);
+
+    const stored = trainer.readTranscript(session.session.id) ?? [];
+    assert.equal(
+      stored.some((line) => line.text === "Второй вопрос"),
+      true,
+    );
+    assert.equal(
+      stored.some((line) => line.kind === "ответ" && line.text !== "Склад принимает паллеты."),
+      false,
+    );
+
+    const afterFailure = await (await fetch(`${base}/sessions/${session.session.id}`)).text();
+    const failedTranscript = transcriptOf(afterFailure);
+    assert.equal(failedTranscript.includes("Второй вопрос"), true);
+    assert.equal(failedTranscript.includes("Модель вернула ошибку."), false);
+    assert.match(afterFailure, /if \(!response\.ok\) \{[\s\S]*?Ход не принят/);
+    assert.match(afterFailure, /await refreshTranscript\(\);/);
+
+    const before = (trainer.readTranscript(session.session.id) ?? []).length;
+    await (await ask("   ")).text();
+    assert.equal((trainer.readTranscript(session.session.id) ?? []).length, before);
   } finally {
     await close(server);
   }
