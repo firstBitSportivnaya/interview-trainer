@@ -1064,6 +1064,33 @@ function composeLayers(pasted: DossierLayers, files: readonly SourceFileRecord[]
   };
 }
 
+/**
+ * Кусок сборки: что уходит модели одним запросом и какой слой из ответа берётся.
+ * Нет поля keep — в черновик идут все три слоя ответа.
+ */
+type DraftRequest = { layers: DossierLayers; keep?: DossierLayerName };
+
+/**
+ * Части черновика по ADR-0012. Вставленный текст владельца идёт одной частью,
+ * каждый файл с текстом — своей: полный текст всех файлов в один запрос не попадает.
+ * Файл без текста части не получает, и текст для него не выдумывается.
+ */
+function draftRequests(pasted: DossierLayers, files: readonly SourceFileRecord[]): DraftRequest[] {
+  const requests: DraftRequest[] = [];
+  if (pasted.material || pasted.serviceLayer || pasted.crib) {
+    requests.push({ layers: pasted });
+  }
+  for (const file of files) {
+    if (!file.extractedText) {
+      continue;
+    }
+    const layers: DossierLayers = { material: "", serviceLayer: "", crib: "" };
+    layers[file.layer] = file.extractedText;
+    requests.push({ layers, keep: file.layer });
+  }
+  return requests;
+}
+
 /** Просит модель разложить вставленные тексты по слоям и вернуть только JSON. */
 function dossierDraftPrompt(layers: DossierLayers): string {
   return [
@@ -3422,14 +3449,13 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     ): Promise<DraftDossierResult> {
       const caseId = draft.caseId.trim();
       const keyId = draft.keyId.trim();
-      const layers = composeLayers(
-        {
-          material: draft.material.trim(),
-          serviceLayer: draft.serviceLayer.trim(),
-          crib: draft.crib.trim(),
-        },
-        caseId ? loadSourceFiles(caseId) : [],
-      );
+      const pasted: DossierLayers = {
+        material: draft.material.trim(),
+        serviceLayer: draft.serviceLayer.trim(),
+        crib: draft.crib.trim(),
+      };
+      const sourceFiles = caseId ? loadSourceFiles(caseId) : [];
+      const layers = composeLayers(pasted, sourceFiles);
       if (!caseId || !keyId || (!layers.material && !layers.serviceLayer && !layers.crib)) {
         return { ok: false, reason: "incomplete" };
       }
@@ -3444,24 +3470,45 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return { ok: false, reason: "secret" };
       }
 
+      const fileTexts = sourceFiles.filter((file) => file.extractedText.length > 0);
+      const requests: DraftRequest[] = fileTexts.length > 1 ? draftRequests(pasted, sourceFiles) : [{ layers }];
       const controller = new AbortController();
-      let text = "";
+      const merged: DossierLayers = { material: "", serviceLayer: "", crib: "" };
+      let received = 0;
       try {
-        for await (const chunk of model.complete(
-          {
-            protocol: loaded.key.protocol,
-            baseAddress: loaded.key.baseAddress,
-            modelName: loaded.key.modelName,
-            secret: loaded.key.secret,
-            messages: [{ role: "user", text: dossierDraftPrompt(layers) }],
-            maxTokens: DRAFT_TOKENS,
-            proxyUrl: readProxy(),
-          },
-          controller.signal,
-        )) {
-          text += chunk;
-          onText?.(text.length);
-          if (text.length > DRAFT_LIMIT) {
+        for (const request of requests) {
+          let text = "";
+          for await (const chunk of model.complete(
+            {
+              protocol: loaded.key.protocol,
+              baseAddress: loaded.key.baseAddress,
+              modelName: loaded.key.modelName,
+              secret: loaded.key.secret,
+              messages: [{ role: "user", text: dossierDraftPrompt(request.layers) }],
+              maxTokens: DRAFT_TOKENS,
+              proxyUrl: readProxy(),
+            },
+            controller.signal,
+          )) {
+            text += chunk;
+            received += chunk.length;
+            onText?.(received);
+            if (text.length > DRAFT_LIMIT) {
+              return { ok: false, reason: "limit" };
+            }
+          }
+          const parsed = parseDraft(text);
+          if (!parsed) {
+            return { ok: false, reason: "shape" };
+          }
+          if (request.keep) {
+            merged[request.keep] = appendLayer(merged[request.keep], parsed[request.keep]);
+          } else {
+            for (const layer of DOSSIER_LAYER_NAMES) {
+              merged[layer] = appendLayer(merged[layer], parsed[layer]);
+            }
+          }
+          if (merged.material.length + merged.serviceLayer.length + merged.crib.length > DRAFT_LIMIT) {
             return { ok: false, reason: "limit" };
           }
         }
@@ -3477,11 +3524,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         controller.abort();
       }
 
-      const parsed = parseDraft(text);
-      if (!parsed) {
-        return { ok: false, reason: "shape" };
-      }
-      return { ok: true, draft: parsed };
+      return { ok: true, draft: merged };
     },
 
     /** Утверждает досье новой записью. В запись входит текст после правки, не черновик модели. Открытая сессия держит то досье, с которым её открыли. */

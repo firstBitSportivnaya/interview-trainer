@@ -143,6 +143,25 @@ const SPEECH_ERROR: Record<"timeout" | "model" | "missing" | "secret", string> =
   secret: "Секрет ключа не читается.",
 };
 
+type FailureEvent = Extract<SpeechEvent, { kind: "failure" }>;
+
+/** Класс сбоя модели. Текст поставщика сюда не входит. */
+const MODEL_DETAIL_TEXT: Record<NonNullable<FailureEvent["detail"]>, string> = {
+  auth: "Секрет ключа не принят. Откройте страницу ключей и запишите секрет заново.",
+  busy: "Модель просит подождать: слишком много запросов. Повторите позже.",
+  rejected: "Сбой на стороне модели. Повторите позже.",
+  name: "Имя модели или базовый адрес не найдены. Проверьте оба поля на странице ключей.",
+  large: "Текст сессии слишком большой для одного вызова.",
+  cut: "Ответ оборвался на потолке длины вывода.",
+  unreachable: "Машина не соединилась с базовым адресом ключа. Проверьте адрес на странице ключей.",
+  proxy: "Прокси установки не открылся или не пропустил соединение. Проверьте адрес на странице ключей.",
+};
+
+/** Фраза сбоя для страницы: класс сбоя важнее общей фразы. */
+function speechFailureText(event: FailureEvent): string {
+  return (event.detail && MODEL_DETAIL_TEXT[event.detail]) || event.message;
+}
+
 const DRAFT_ERROR: Record<Exclude<DraftDossierResult, { ok: true }>["reason"], string> = {
   incomplete: "Вставьте текст хотя бы одного слоя и выберите ключ. Пустые поля и файлы без текста черновик не собирают.",
   missing: "Проект или ключ не найдены. Черновик не собирался.",
@@ -1722,7 +1741,10 @@ function knownCaseError(reason: string | null): string | undefined {
   return undefined;
 }
 
-function knownSpeechError(reason: string | null): string | undefined {
+function knownSpeechError(reason: string | null, detail: string | null): string | undefined {
+  if (reason === "model" && detail !== null && detail in MODEL_DETAIL_TEXT) {
+    return MODEL_DETAIL_TEXT[detail as keyof typeof MODEL_DETAIL_TEXT];
+  }
   if (reason === "timeout" || reason === "model" || reason === "missing" || reason === "secret") {
     return SPEECH_ERROR[reason];
   }
@@ -1887,7 +1909,7 @@ async function writeSpeech(
       const payload =
         event.kind === "speech"
           ? `${event.text.split("\n").map((line) => `data: ${line}`).join("\n")}\n\n`
-          : `event: failure\ndata: ${event.message.replaceAll("\n", " ")}\n\n`;
+          : `event: failure\ndata: ${speechFailureText(event).replaceAll("\n", " ")}\n\n`;
       response.write(payload);
     }
     if (!signal.aborted && !response.writableEnded && !response.destroyed) {
@@ -2011,7 +2033,15 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
     }
     const key = trainer.listKeys().find((item) => item.id === open.keyId);
     const message = sessionFailureText(url.searchParams.get("error"), url.searchParams.get("detail"), key?.baseAddress);
-    sendHtml(response, renderSession(trainer, open, message, knownSpeechError(url.searchParams.get("speech"))));
+    sendHtml(
+      response,
+      renderSession(
+        trainer,
+        open,
+        message,
+        knownSpeechError(url.searchParams.get("speech"), url.searchParams.get("detail")),
+      ),
+    );
     return;
   }
 
@@ -2269,17 +2299,17 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
       return;
     }
     let failureReason: "timeout" | "model" | "missing" | "secret" | undefined;
+    let failureDetail: string | undefined;
     for await (const event of trainer.reply(open.id, line)) {
       if (event.kind === "failure") {
         failureReason = event.reason;
+        failureDetail = event.detail;
       }
     }
-    redirect(
-      response,
-      failureReason
-        ? `/sessions/${encodeURIComponent(open.id)}?speech=${failureReason}`
-        : `/sessions/${encodeURIComponent(open.id)}`,
-    );
+    const query = failureReason
+      ? `?speech=${failureReason}${failureDetail ? `&detail=${failureDetail}` : ""}`
+      : "";
+    redirect(response, `/sessions/${encodeURIComponent(open.id)}${query}`);
     return;
   }
 

@@ -4010,3 +4010,79 @@ test("сбой персонажа оставляет реплику исполн
     await close(server);
   }
 });
+
+test("страница различает отказ ключа, перегрузку и сбой модели", async () => {
+  let calls = 0;
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete() {
+      calls += 1;
+      if (calls === 1) throw new ModelFailure("model", "auth");
+      if (calls === 2) throw new ModelFailure("model", "busy");
+      throw new ModelFailure("model", "rejected");
+    },
+  });
+  opened.push(trainer);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Классы сбоев", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  const approved = trainer.approveDossier({
+    caseId: saved.caseRecord.id,
+    material: "Склад принимает паллеты.",
+    serviceLayer: "",
+    crib: "",
+  });
+  assert.ok(approved.ok);
+  const session = trainer.openSession({
+    caseId: saved.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(session.ok);
+
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { "content-type": "application/x-www-form-urlencoded", origin: base };
+    const ask = (line: string, stream = false) =>
+      fetch(`${base}/sessions/${session.session.id}/ask`, {
+        method: "POST",
+        redirect: stream ? "follow" : "manual",
+        headers: stream ? { ...headers, accept: "text/event-stream" } : headers,
+        body: new URLSearchParams({ line }),
+      });
+
+    const auth = await ask("ключ");
+    assert.equal(auth.status, 303);
+    const location = auth.headers.get("location") ?? "";
+    assert.equal(location.includes("detail=auth"), true);
+    const authPage = await (await fetch(`${base}${location}`)).text();
+    assert.equal(authPage.includes("Секрет ключа не принят."), true);
+    assert.equal(authPage.includes("Модель вернула ошибку."), false);
+
+    const busy = await ask("перегрузка", true);
+    const busyBody = await busy.text();
+    assert.equal(busyBody.includes("Модель просит подождать"), true);
+    assert.equal(busyBody.includes("Секрет ключа не принят."), false);
+
+    const rejected = await ask("сбой", true);
+    const rejectedBody = await rejected.text();
+    assert.equal(rejectedBody.includes("Сбой на стороне модели."), true);
+    assert.equal(rejectedBody.includes("Модель просит подождать"), false);
+  } finally {
+    await close(server);
+  }
+});

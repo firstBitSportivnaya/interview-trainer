@@ -204,7 +204,7 @@ test("пересказ служебного факта в линии персо�
 
 test("команда персонажа не входит в npm test и npm run verify", () => {
   const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> };
-  assert.equal(pkg.scripts.test, "node --test");
+  assert.equal(pkg.scripts.test, "node scripts/run-tests.mjs");
   assert.equal(pkg.scripts.character, "node src/character-scenarios.ts");
   assert.equal(pkg.scripts.verify.includes("character"), false);
   assert.equal(existsScenario("test/character-scenarios.test.ts"), false);

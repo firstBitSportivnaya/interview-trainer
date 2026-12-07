@@ -559,6 +559,61 @@ test("черновик собирается из вставленных текс
   assert.equal(trainer.readApprovedDossier(saved.caseRecord.id), undefined);
 });
 
+test("черновик слоя с несколькими файлами собирается частями", async () => {
+  const calls: { prompt: string; material: string }[] = [];
+  const trainer = start(tempDirectory(), {
+    async *complete(call) {
+      const prompt = call.messages[0]?.text ?? "";
+      const material = prompt.includes("ПЕРВЫЙ-ФАЙЛ")
+        ? "ПЕРВЫЙ-ФАКТ"
+        : prompt.includes("ВТОРОЙ-ФАЙЛ")
+          ? "ВТОРОЙ-ФАКТ"
+          : "ПУСТО";
+      calls.push({ prompt, material });
+      yield JSON.stringify({ material, serviceLayer: "", crib: "" });
+    },
+  });
+  assert.ok(trainer.saveKey(keyDraft).ok);
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Юг", title: "Части черновика", characters: [] });
+  assert.ok(saved.ok);
+  const caseId = saved.caseRecord.id;
+
+  assert.ok(
+    trainer.addSourceFile({
+      caseId,
+      name: "первый.txt",
+      layer: "material",
+      extractedText: "ПЕРВЫЙ-ФАЙЛ: склад принимает паллеты.",
+    }).ok,
+  );
+  assert.ok(
+    trainer.addSourceFile({
+      caseId,
+      name: "второй.txt",
+      layer: "material",
+      extractedText: "ВТОРОЙ-ФАЙЛ: склад принимает коробки.",
+    }).ok,
+  );
+  assert.ok(trainer.noteUnreadFile({ caseId, name: "скан.pdf" }).ok);
+
+  const drafted = await trainer.draftDossier({ caseId, keyId, material: "", serviceLayer: "", crib: "" });
+  assert.ok(drafted.ok);
+
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.prompt.includes("ПЕРВЫЙ-ФАЙЛ") && call.prompt.includes("ВТОРОЙ-ФАЙЛ"), false);
+    assert.equal(call.prompt.includes("скан.pdf"), false);
+  }
+  assert.equal(calls[0]?.prompt.includes("ПЕРВЫЙ-ФАЙЛ"), true);
+  assert.equal(calls[0]?.prompt.includes("ВТОРОЙ-ФАЙЛ"), false);
+  assert.equal(calls[0]?.material.includes("ВТОРОЙ-ФАКТ"), false);
+  assert.equal(drafted.draft.material.includes("ПЕРВЫЙ-ФАКТ"), true);
+  assert.equal(drafted.draft.material.includes("ВТОРОЙ-ФАКТ"), true);
+  assert.equal(trainer.readApprovedDossier(caseId), undefined);
+});
+
 test("черновик с блоком кода внутри слоя читается и в ограде, и без неё", async () => {
   const layers = {
     material: "Пример: ```sql SELECT 1; ```",
@@ -1759,14 +1814,18 @@ test("извлечённый текст входит в черновик сло�
   assert.equal(drafted.draft.crib.includes("ТЕКСТ-МАТЕРИАЛА"), false);
   assert.deepEqual(trainer.readApprovedDossier(prepared.caseId), before);
 
-  const prompt = calls[0]?.messages[0]?.text ?? "";
-  const materialHeading = prompt.indexOf("Материал проекта:");
-  const serviceHeading = prompt.indexOf("Служебный слой:");
-  const cribHeading = prompt.indexOf("Шпаргалка проекта:");
-  const marker = prompt.indexOf("ТЕКСТ-СЛУЖЕБНЫЙ");
+  const pastedPrompt = calls[0]?.messages[0]?.text ?? "";
+  const materialHeading = pastedPrompt.indexOf("Материал проекта:");
+  const serviceHeading = pastedPrompt.indexOf("Служебный слой:");
+  const cribHeading = pastedPrompt.indexOf("Шпаргалка проекта:");
   assert.ok(materialHeading >= 0 && serviceHeading > materialHeading && cribHeading > serviceHeading);
-  assert.ok(marker > serviceHeading && marker < cribHeading);
-  assert.equal(prompt.slice(materialHeading, serviceHeading).includes("ТЕКСТ-СЛУЖЕБНЫЙ"), false);
+  assert.equal(pastedPrompt.slice(serviceHeading, cribHeading).includes("ТЕКСТ-МАТЕРИАЛА"), false);
+
+  assert.equal(calls.length, 3);
+  const materialPart = calls.find((call) => call.messages[0]?.text.includes("ТЕКСТ-МАТЕРИАЛА"))?.messages[0]?.text ?? "";
+  const servicePart = calls.find((call) => call.messages[0]?.text.includes("ТЕКСТ-СЛУЖЕБНЫЙ"))?.messages[0]?.text ?? "";
+  assert.equal(materialPart.includes("ТЕКСТ-СЛУЖЕБНЫЙ"), false);
+  assert.equal(servicePart.includes("ТЕКСТ-МАТЕРИАЛА"), false);
 
   const other = trainer.addCase({ customerId: prepared.customerId, title: "Касса" });
   assert.ok(other.ok);
