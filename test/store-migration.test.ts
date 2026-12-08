@@ -251,3 +251,28 @@ test("хранилище без колонки хвоста открываетс
   trainer.close();
   assert.equal(version(directory), STORE_VERSION);
 });
+
+test("копия прежней формы с открытым ключом сворачивается, и старт не падает", () => {
+  const directory = tempDirectory();
+  const secret = "sk-test-not-a-live-key-PRE5";
+  seed(directory);
+
+  const database = new DatabaseSync(join(directory, "store.sqlite"));
+  database.exec(`
+    ALTER TABLE keys DROP COLUMN secret_tail;
+    PRAGMA user_version = 3;
+  `);
+  database
+    .prepare("INSERT INTO keys (id, protocol, base_address, model_name, secret) VALUES (?, ?, ?, ?, ?)")
+    .run("key-pre5", "anthropic", "https://api.anthropic.com", "claude-sonnet", secret);
+  database.close();
+
+  const trainer = start(directory);
+  const stored = trainer.listKeys().find((key) => key.id === "key-pre5");
+  assert.equal(stored?.secretPreview, "••••PRE5");
+  trainer.close();
+
+  const backup = join(directory, "store.sqlite.v3.bak");
+  assert.equal(existsSync(backup), true);
+  assert.equal(readFileSync(backup).includes(Buffer.from(secret, "utf8")), false);
+});

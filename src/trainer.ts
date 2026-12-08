@@ -2068,17 +2068,34 @@ function hasPlaintextSecret(database: DatabaseSync): boolean {
   return rows.some((row) => !isSealedSecret(textColumn(row, "secret")));
 }
 
+/**
+ * Есть ли колонка в таблице. Копия прежней формы бывает старше текущей,
+ * и шаг миграции ещё не добавил в неё колонку.
+ */
+function hasColumn(database: DatabaseSync, table: string, column: string): boolean {
+  const rows = database.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+  return rows.some((row) => textColumn(row, "name") === column);
+}
+
 /** Сворачивает открытый секрет прошлого хранилища. Уже свёрнутую колонку не трогает. */
 function sealPlaintextSecrets(database: DatabaseSync): void {
   const rows = database.prepare("SELECT id, secret FROM keys").all() as Row[];
-  const update = database.prepare("UPDATE keys SET secret = ?, secret_tail = ? WHERE id = ?");
+  const keepsTail = hasColumn(database, "keys", "secret_tail");
+  const update = keepsTail
+    ? database.prepare("UPDATE keys SET secret = ?, secret_tail = ? WHERE id = ?")
+    : database.prepare("UPDATE keys SET secret = ? WHERE id = ?");
   for (const row of rows) {
     const stored = textColumn(row, "secret");
     if (isSealedSecret(stored)) {
       continue;
     }
     const id = textColumn(row, "id");
-    update.run(sealSecret(stored), keyTail(stored), id);
+    const sealed = sealSecret(stored);
+    if (keepsTail) {
+      update.run(sealed, keyTail(stored), id);
+    } else {
+      update.run(sealed, id);
+    }
   }
 }
 
