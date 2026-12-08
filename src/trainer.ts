@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   constants,
@@ -408,7 +408,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 4;
+export const STORE_VERSION = 5;
 const SESSION_COLUMNS = "id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at";
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
@@ -558,6 +558,8 @@ function schemaSql(): string {
       model_name TEXT NOT NULL
     ) STRICT;
 
+    ${FRAGMENT_CACHE_SQL}
+
     CREATE INDEX IF NOT EXISTS session_fragments_session
       ON session_fragments(session_id);
 
@@ -620,6 +622,25 @@ const LATE_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS dossiers_case ON dossiers(case_id);
   CREATE INDEX IF NOT EXISTS preparation_notes_triple
     ON preparation_notes(case_id, role, executor_id);
+`;
+
+/**
+ * Кэш векторов по хешу текста файла и имени модели.
+ * Векторы чужой модели или изменившегося текста в поиск не входят.
+ */
+const FRAGMENT_CACHE_SQL = `
+  CREATE TABLE IF NOT EXISTS fragment_cache (
+    id TEXT PRIMARY KEY,
+    text_hash TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('fragment', 'edge')),
+    layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer')),
+    body TEXT NOT NULL,
+    vector TEXT NOT NULL
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS fragment_cache_key
+    ON fragment_cache(text_hash, model_name, kind);
 `;
 
 function isProtocol(value: string): value is Protocol {
@@ -912,6 +933,12 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
   {
     version: 4,
     apply(database) {
+      database.exec(FRAGMENT_CACHE_SQL);
+    },
+  },
+  {
+    version: 5,
+    apply(database) {
       addTextColumn(database, "keys", "secret_tail");
     },
   },
@@ -1061,6 +1088,33 @@ function composeLayers(pasted: DossierLayers, files: readonly SourceFileRecord[]
     serviceLayer: text("serviceLayer", pasted.serviceLayer),
     crib: text("crib", pasted.crib),
   };
+}
+
+/**
+ * Кусок сборки: что уходит модели одним запросом и какой слой из ответа берётся.
+ * Нет поля keep — в черновик идут все три слоя ответа.
+ */
+type DraftRequest = { layers: DossierLayers; keep?: DossierLayerName };
+
+/**
+ * Части черновика по ADR-0012. Вставленный текст владельца идёт одной частью,
+ * каждый файл с текстом — своей: полный текст всех файлов в один запрос не попадает.
+ * Файл без текста части не получает, и текст для него не выдумывается.
+ */
+function draftRequests(pasted: DossierLayers, files: readonly SourceFileRecord[]): DraftRequest[] {
+  const requests: DraftRequest[] = [];
+  if (pasted.material || pasted.serviceLayer || pasted.crib) {
+    requests.push({ layers: pasted });
+  }
+  for (const file of files) {
+    if (!file.extractedText) {
+      continue;
+    }
+    const layers: DossierLayers = { material: "", serviceLayer: "", crib: "" };
+    layers[file.layer] = file.extractedText;
+    requests.push({ layers, keep: file.layer });
+  }
+  return requests;
 }
 
 /** Просит модель разложить вставленные тексты по слоям и вернуть только JSON. */
@@ -2724,6 +2778,79 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     return embedRows(file.layer, bodies);
   }
 
+  /** Хеш текста файла. Новый текст, слой или имя файла дают новый набор векторов. */
+  function fileHash(file: { name: string; layer: DossierLayerName; text: string }): string {
+    return createHash("sha256").update(`${file.layer}\n${file.name}\n${file.text}`).digest("hex");
+  }
+
+  function readCachedRows(hash: string, modelName: string, kind: "fragment" | "edge"): IndexedRow[] | undefined {
+    const rows = database
+      .prepare(
+        "SELECT layer, body, vector FROM fragment_cache WHERE text_hash = ? AND model_name = ? AND kind = ? ORDER BY rowid",
+      )
+      .all(hash, modelName, kind) as Row[];
+    if (rows.length === 0) {
+      return undefined;
+    }
+    const cached: IndexedRow[] = [];
+    for (const row of rows) {
+      const layer = textColumn(row, "layer");
+      const vector = readStoredVector(textColumn(row, "vector"));
+      if ((layer !== "material" && layer !== "serviceLayer") || !vector) {
+        continue;
+      }
+      cached.push({ layer, body: textColumn(row, "body"), vector });
+    }
+    return cached.length > 0 ? cached : undefined;
+  }
+
+  function writeCachedRows(
+    hash: string,
+    modelName: string,
+    kind: "fragment" | "edge",
+    rows: readonly IndexedRow[],
+  ): void {
+    inTransaction(database, () => {
+      const known = database
+        .prepare("SELECT id FROM fragment_cache WHERE text_hash = ? AND model_name = ? AND kind = ? LIMIT 1")
+        .get(hash, modelName, kind);
+      if (known) {
+        return;
+      }
+      const insert = database.prepare(
+        "INSERT INTO fragment_cache (id, text_hash, model_name, kind, layer, body, vector) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const row of rows) {
+        insert.run(randomUUID(), hash, modelName, kind, row.layer, row.body, JSON.stringify(row.vector));
+      }
+    });
+  }
+
+  /**
+   * Векторы файла из кэша или заново.
+   * Расчёт идёт вне транзакции хранилища: короткая запись кэша случается только после него.
+   */
+  async function cachedRows(
+    file: { name: string; layer: DossierLayerName; text: string },
+    kind: "fragment" | "edge",
+    compute: () => Promise<IndexedRow[] | undefined>,
+  ): Promise<IndexedRow[] | undefined> {
+    if (!embeddings || (file.layer !== "material" && file.layer !== "serviceLayer")) {
+      return undefined;
+    }
+    const modelName = embeddingModelName(embeddings);
+    const hash = fileHash(file);
+    const cached = readCachedRows(hash, modelName, kind);
+    if (cached) {
+      return cached;
+    }
+    const rows = await compute();
+    if (rows && rows.length > 0) {
+      writeCachedRows(hash, modelName, kind, rows);
+    }
+    return rows;
+  }
+
   /**
    * Считает векторы текстов, с которыми открыта сессия, вне транзакции.
    * Файл входит в поиск только полным набором. Пустой текст, обрыв, ноль и чужая длина готовыми не считаются.
@@ -2760,11 +2887,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         continue;
       }
       try {
-        const complete = await vectorsOfFile(file);
+        const complete = await cachedRows(file, "fragment", () => vectorsOfFile(file));
         if (complete) {
           rows.push(...complete);
         }
-        const edges = await edgesOfFile(file);
+        const edges = await cachedRows(file, "edge", () => edgesOfFile(file));
         if (edges) {
           edgeRows.push(...edges);
         }
@@ -3422,14 +3549,13 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     ): Promise<DraftDossierResult> {
       const caseId = draft.caseId.trim();
       const keyId = draft.keyId.trim();
-      const layers = composeLayers(
-        {
-          material: draft.material.trim(),
-          serviceLayer: draft.serviceLayer.trim(),
-          crib: draft.crib.trim(),
-        },
-        caseId ? loadSourceFiles(caseId) : [],
-      );
+      const pasted: DossierLayers = {
+        material: draft.material.trim(),
+        serviceLayer: draft.serviceLayer.trim(),
+        crib: draft.crib.trim(),
+      };
+      const sourceFiles = caseId ? loadSourceFiles(caseId) : [];
+      const layers = composeLayers(pasted, sourceFiles);
       if (!caseId || !keyId || (!layers.material && !layers.serviceLayer && !layers.crib)) {
         return { ok: false, reason: "incomplete" };
       }
@@ -3444,24 +3570,45 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return { ok: false, reason: "secret" };
       }
 
+      const fileTexts = sourceFiles.filter((file) => file.extractedText.length > 0);
+      const requests: DraftRequest[] = fileTexts.length > 1 ? draftRequests(pasted, sourceFiles) : [{ layers }];
       const controller = new AbortController();
-      let text = "";
+      const merged: DossierLayers = { material: "", serviceLayer: "", crib: "" };
+      let received = 0;
       try {
-        for await (const chunk of model.complete(
-          {
-            protocol: loaded.key.protocol,
-            baseAddress: loaded.key.baseAddress,
-            modelName: loaded.key.modelName,
-            secret: loaded.key.secret,
-            messages: [{ role: "user", text: dossierDraftPrompt(layers) }],
-            maxTokens: DRAFT_TOKENS,
-            proxyUrl: readProxy(),
-          },
-          controller.signal,
-        )) {
-          text += chunk;
-          onText?.(text.length);
-          if (text.length > DRAFT_LIMIT) {
+        for (const request of requests) {
+          let text = "";
+          for await (const chunk of model.complete(
+            {
+              protocol: loaded.key.protocol,
+              baseAddress: loaded.key.baseAddress,
+              modelName: loaded.key.modelName,
+              secret: loaded.key.secret,
+              messages: [{ role: "user", text: dossierDraftPrompt(request.layers) }],
+              maxTokens: DRAFT_TOKENS,
+              proxyUrl: readProxy(),
+            },
+            controller.signal,
+          )) {
+            text += chunk;
+            received += chunk.length;
+            onText?.(received);
+            if (text.length > DRAFT_LIMIT) {
+              return { ok: false, reason: "limit" };
+            }
+          }
+          const parsed = parseDraft(text);
+          if (!parsed) {
+            return { ok: false, reason: "shape" };
+          }
+          if (request.keep) {
+            merged[request.keep] = appendLayer(merged[request.keep], parsed[request.keep]);
+          } else {
+            for (const layer of DOSSIER_LAYER_NAMES) {
+              merged[layer] = appendLayer(merged[layer], parsed[layer]);
+            }
+          }
+          if (merged.material.length + merged.serviceLayer.length + merged.crib.length > DRAFT_LIMIT) {
             return { ok: false, reason: "limit" };
           }
         }
@@ -3477,11 +3624,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         controller.abort();
       }
 
-      const parsed = parseDraft(text);
-      if (!parsed) {
-        return { ok: false, reason: "shape" };
-      }
-      return { ok: true, draft: parsed };
+      return { ok: true, draft: merged };
     },
 
     /** Утверждает досье новой записью. В запись входит текст после правки, не черновик модели. Открытая сессия держит то досье, с которым её открыли. */

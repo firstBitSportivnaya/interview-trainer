@@ -126,14 +126,15 @@ const APPROVE_ERROR: Record<"incomplete" | "forbidden", string> = {
   forbidden: "Досье утверждает владелец.",
 };
 
-const SESSION_ERROR: Record<Exclude<OpenSessionResult, { ok: true }>["reason"] | "character", string> = {
+const SESSION_ERROR: Record<Exclude<OpenSessionResult, { ok: true }>["reason"] | "character" | "voice", string> = {
   incomplete: "Заполните проект, сторону, персонажа, роль исполнителя и ключ.",
   missing: "Проект, досье или ключ не найдены.",
   role: "Выберите роль исполнителя.",
-  side: "Сессия этой страницы открывается на стороне заказчика.",
+  side: "Выберите сторону сессии.",
   open: "Сессия этой тройки уже открыта.",
   assignment: "Назначения на этот проект нет.",
   character: "Выберите персонажа заказчика.",
+  voice: "Выберите голос внутренней команды.",
 };
 
 const SPEECH_ERROR: Record<"timeout" | "model" | "missing" | "secret", string> = {
@@ -142,6 +143,28 @@ const SPEECH_ERROR: Record<"timeout" | "model" | "missing" | "secret", string> =
   missing: "Сессия не найдена.",
   secret: "Секрет ключа не читается.",
 };
+
+/** Голоса стороны «внутренняя команда». Голоса заказчика среди них нет. */
+const INTERNAL_VOICES = ["руководитель проекта", "функциональный архитектор", "технический архитектор"] as const;
+
+type FailureEvent = Extract<SpeechEvent, { kind: "failure" }>;
+
+/** Класс сбоя модели. Текст поставщика сюда не входит. */
+const MODEL_DETAIL_TEXT: Record<NonNullable<FailureEvent["detail"]>, string> = {
+  auth: "Секрет ключа не принят. Откройте страницу ключей и запишите секрет заново.",
+  busy: "Модель просит подождать: слишком много запросов. Повторите позже.",
+  rejected: "Сбой на стороне модели. Повторите позже.",
+  name: "Имя модели или базовый адрес не найдены. Проверьте оба поля на странице ключей.",
+  large: "Текст сессии слишком большой для одного вызова.",
+  cut: "Ответ оборвался на потолке длины вывода.",
+  unreachable: "Машина не соединилась с базовым адресом ключа. Проверьте адрес на странице ключей.",
+  proxy: "Прокси установки не открылся или не пропустил соединение. Проверьте адрес на странице ключей.",
+};
+
+/** Фраза сбоя для страницы: класс сбоя важнее общей фразы. */
+function speechFailureText(event: FailureEvent): string {
+  return (event.detail && MODEL_DETAIL_TEXT[event.detail]) || event.message;
+}
 
 const DRAFT_ERROR: Record<Exclude<DraftDossierResult, { ok: true }>["reason"], string> = {
   incomplete: "Вставьте текст хотя бы одного слоя и выберите ключ. Пустые поля и файлы без текста черновик не собирают.",
@@ -801,11 +824,20 @@ function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string
           <label>Сторона
             <select name="side" required>
               <option value="заказчик">заказчик</option>
+              <option value="внутренняя команда">внутренняя команда</option>
             </select>
           </label>
           <label>Персонаж
             <select name="character" required>
-              ${voices.map((voice) => `<option value="${escapeHtml(voice)}">${escapeHtml(voice)}</option>`).join("")}
+              ${voices
+                .map(
+                  (voice) => `<option value="${escapeHtml(voice)}" data-side="заказчик">${escapeHtml(voice)}</option>`,
+                )
+                .join("")}
+              ${INTERNAL_VOICES.map(
+                (voice) =>
+                  `<option value="${escapeHtml(voice)}" data-side="внутренняя команда" disabled>${escapeHtml(voice)}</option>`,
+              ).join("")}
             </select>
           </label>
           <label>Роль исполнителя
@@ -824,7 +856,24 @@ function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string
             </select>
           </label>
           <button type="submit" class="primary">Открыть сессию</button>
-        </form>`;
+        </form>
+        <script>
+          (() => {
+            const side = document.querySelector('select[name="side"]');
+            const characters = document.querySelector('select[name="character"]');
+            const apply = () => {
+              let first = null;
+              for (const option of characters.options) {
+                const matches = option.dataset.side === side.value;
+                option.disabled = !matches;
+                if (matches && first === null) first = option;
+              }
+              if (first !== null && characters.selectedOptions[0]?.disabled) characters.value = first.value;
+            };
+            side.addEventListener("change", apply);
+            apply();
+          })();
+        </script>`;
   return `<section class="card">
     <h2>Утверждённое досье</h2>
     <p><span class="status">Досье утверждено</span></p>
@@ -1006,17 +1055,30 @@ function sessionScript(sessionId: string, needsOpening: boolean): string {
     openFirst();`
         : ""
     }
+    async function refreshTranscript() {
+      try {
+        const response = await fetch(window.location.pathname, { headers: { accept: "text/html" } });
+        if (!response.ok) return;
+        const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+        const fresh = doc.getElementById("transcript") ?? doc.getElementById("empty-transcript");
+        const current = document.getElementById("transcript") ?? document.getElementById("empty-transcript");
+        if (fresh && current) current.replaceWith(document.importNode(fresh, true));
+      } catch {}
+    }
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (asking) return;
       asking = true;
-      const question = field.value;
       const body = new URLSearchParams(new FormData(form));
       fetch(form.action, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/event-stream" },
         body,
       }).then(async (response) => {
+        if (!response.ok) {
+          live.textContent = "Ход не принят: ответ сервера " + response.status + ".";
+          return;
+        }
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let pending = "";
@@ -1033,14 +1095,13 @@ function sessionScript(sessionId: string, needsOpening: boolean): string {
           });
         }
         if (!failed) {
-          remember("Исполнитель", question, "реплика");
-          const answer = live.textContent;
           live.textContent = "";
-          remember("Персонаж", answer, "ответ");
           field.value = "";
         }
-        asking = false;
+        await refreshTranscript();
       }).catch(() => {
+        live.textContent = "Ход не принят: связь с установкой прервалась.";
+      }).finally(() => {
         asking = false;
       });
     });
@@ -1710,7 +1771,10 @@ function knownCaseError(reason: string | null): string | undefined {
   return undefined;
 }
 
-function knownSpeechError(reason: string | null): string | undefined {
+function knownSpeechError(reason: string | null, detail: string | null): string | undefined {
+  if (reason === "model" && detail !== null && detail in MODEL_DETAIL_TEXT) {
+    return MODEL_DETAIL_TEXT[detail as keyof typeof MODEL_DETAIL_TEXT];
+  }
   if (reason === "timeout" || reason === "model" || reason === "missing" || reason === "secret") {
     return SPEECH_ERROR[reason];
   }
@@ -1725,7 +1789,8 @@ function knownSessionError(reason: string | null): string | undefined {
     reason === "side" ||
     reason === "open" ||
     reason === "assignment" ||
-    reason === "character"
+    reason === "character" ||
+    reason === "voice"
   ) {
     return SESSION_ERROR[reason];
   }
@@ -1875,7 +1940,7 @@ async function writeSpeech(
       const payload =
         event.kind === "speech"
           ? `${event.text.split("\n").map((line) => `data: ${line}`).join("\n")}\n\n`
-          : `event: failure\ndata: ${event.message.replaceAll("\n", " ")}\n\n`;
+          : `event: failure\ndata: ${speechFailureText(event).replaceAll("\n", " ")}\n\n`;
       response.write(payload);
     }
     if (!signal.aborted && !response.writableEnded && !response.destroyed) {
@@ -1999,7 +2064,15 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
     }
     const key = trainer.listKeys().find((item) => item.id === open.keyId);
     const message = sessionFailureText(url.searchParams.get("error"), url.searchParams.get("detail"), key?.baseAddress);
-    sendHtml(response, renderSession(trainer, open, message, knownSpeechError(url.searchParams.get("speech"))));
+    sendHtml(
+      response,
+      renderSession(
+        trainer,
+        open,
+        message,
+        knownSpeechError(url.searchParams.get("speech"), url.searchParams.get("detail")),
+      ),
+    );
     return;
   }
 
@@ -2206,19 +2279,21 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
       refuse(request, response, 404);
       return;
     }
-    const character = (fields.get("character") ?? "").trim();
-    if (!customerVoices(item.characters).includes(character)) {
-      redirect(response, `${casePath(item.id)}?sessionError=character`);
+    const side = (fields.get("side") ?? "").trim();
+    if (side !== "заказчик" && side !== "внутренняя команда") {
+      redirect(response, `${casePath(item.id)}?sessionError=side`);
       return;
     }
-    if ((fields.get("side") ?? "").trim() !== "заказчик") {
-      redirect(response, `${casePath(item.id)}?sessionError=side`);
+    const character = (fields.get("character") ?? "").trim();
+    const voices: readonly string[] = side === "заказчик" ? customerVoices(item.characters) : INTERNAL_VOICES;
+    if (!voices.includes(character)) {
+      redirect(response, `${casePath(item.id)}?sessionError=${side === "заказчик" ? "character" : "voice"}`);
       return;
     }
     const opened = trainer.openSession({
       caseId: item.id,
       dossierId: dossier.id,
-      side: "заказчик",
+      side,
       character,
       role: fields.get("role") ?? "",
       executorId: OWNER_EXECUTOR_ID,
@@ -2257,17 +2332,17 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
       return;
     }
     let failureReason: "timeout" | "model" | "missing" | "secret" | undefined;
+    let failureDetail: string | undefined;
     for await (const event of trainer.reply(open.id, line)) {
       if (event.kind === "failure") {
         failureReason = event.reason;
+        failureDetail = event.detail;
       }
     }
-    redirect(
-      response,
-      failureReason
-        ? `/sessions/${encodeURIComponent(open.id)}?speech=${failureReason}`
-        : `/sessions/${encodeURIComponent(open.id)}`,
-    );
+    const query = failureReason
+      ? `?speech=${failureReason}${failureDetail ? `&detail=${failureDetail}` : ""}`
+      : "";
+    redirect(response, `/sessions/${encodeURIComponent(open.id)}${query}`);
     return;
   }
 

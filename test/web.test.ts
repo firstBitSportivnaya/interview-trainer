@@ -3267,7 +3267,8 @@ test("отказ модели и таймаут видны отдельно от
     assert.equal(failedTranscript.includes("Модель вернула ошибку."), false);
     assert.equal(failedTranscript.includes("сбой"), true);
     assert.match(failedPage, /<textarea name="line" required>сбой<\/textarea>/);
-    assert.match(failedPage, /if \(!failed\) \{\s*remember\("Исполнитель", question, "реплика"\);[\s\S]*field\.value = "";/);
+    assert.match(failedPage, /if \(!response\.ok\) \{[\s\S]*?Ход не принят/);
+    assert.match(failedPage, /await refreshTranscript\(\);/);
     assert.equal(calls.includes("таймаут"), true);
     assert.equal(calls.includes("сбой"), true);
     const answered = await ask("ещё раз");
@@ -3389,7 +3390,7 @@ test("обрыв потока вопроса останавливает моде
   }
 });
 
-test("сессия не открывается без досье, без ключа и не на стороне заказчика", async () => {
+test("сессия не открывается без досье, без ключа и с чужим голосом", async () => {
   const directory = tempDirectory();
   const trainer = openTrainer(directory);
   opened.push(trainer);
@@ -3464,7 +3465,7 @@ test("сессия не открывается без досье, без клю�
       body: new URLSearchParams({ side: "внутренняя команда", character: "Анна", role: "аналитик", keyId }),
     });
     const wrongSidePage = await wrongSide.text();
-    assert.equal(wrongSidePage.includes("Сессия этой страницы открывается на стороне заказчика."), true);
+    assert.equal(wrongSidePage.includes("Выберите голос внутренней команды."), true);
     assert.equal(trainer.listOpenSessions().length, 0);
 
     const wrongRole = await fetch(`${base}/cases/${saved.caseRecord.id}/session`, {
@@ -3913,6 +3914,246 @@ test("первый вопрос открывает только POST, GET мод
     assert.equal(missingGet.status, 404);
     await missingGet.text();
     assert.equal(calls, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("веб открывает сессию внутренней команды и не пускает на неё голос заказчика", async () => {
+  const trainer = start(tempDirectory());
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Внутренняя команда", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  assert.ok(
+    trainer.approveDossier({
+      caseId: saved.caseRecord.id,
+      material: "Склад принимает паллеты.",
+      serviceLayer: "Маржа подрядчика 12%.",
+      crib: "",
+    }).ok,
+  );
+  const server = await startWeb(trainer);
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { "content-type": "application/x-www-form-urlencoded", origin: base };
+
+    const page = await (await fetch(`${base}/cases/${saved.caseRecord.id}`)).text();
+    assert.equal(page.includes("внутренняя команда"), true);
+    assert.equal(page.includes("руководитель проекта"), true);
+    assert.equal(page.includes("функциональный архитектор"), true);
+
+    const opened = await fetch(`${base}/cases/${saved.caseRecord.id}/session`, {
+      method: "POST",
+      redirect: "manual",
+      headers,
+      body: new URLSearchParams({
+        side: "внутренняя команда",
+        character: "функциональный архитектор",
+        role: "аналитик",
+        keyId,
+      }),
+    });
+    assert.equal(opened.status, 303);
+    const session = trainer.listOpenSessions()[0];
+    assert.ok(session);
+    assert.equal(session.side, "внутренняя команда");
+    assert.equal(session.character, "функциональный архитектор");
+    assert.equal(new URL(opened.headers.get("location") ?? "", base).pathname, `/sessions/${session.id}`);
+
+    const wrong = await fetch(`${base}/cases/${saved.caseRecord.id}/session`, {
+      method: "POST",
+      redirect: "manual",
+      headers,
+      body: new URLSearchParams({
+        side: "внутренняя команда",
+        character: "Анна",
+        role: "разработчик",
+        keyId,
+      }),
+    });
+    assert.equal(wrong.status, 303);
+    const wrongPage = await (await fetch(`${base}${wrong.headers.get("location") ?? ""}`)).text();
+    assert.equal(wrongPage.includes("Выберите голос внутренней команды."), true);
+    assert.equal(trainer.listOpenSessions().length, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("сбой персонажа оставляет реплику исполнителя и показывает её без перезагрузки", async () => {
+  let calls = 0;
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete() {
+      calls += 1;
+      if (calls === 1) {
+        yield "Склад принимает паллеты.";
+        return;
+      }
+      throw new ModelFailure("model");
+    },
+  });
+  opened.push(trainer);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Сбой реплики", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  const approved = trainer.approveDossier({
+    caseId: saved.caseRecord.id,
+    material: "Склад принимает паллеты.",
+    serviceLayer: "",
+    crib: "",
+  });
+  assert.ok(approved.ok);
+  const session = trainer.openSession({
+    caseId: saved.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(session.ok);
+
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { "content-type": "application/x-www-form-urlencoded", origin: base };
+    const ask = (line: string) =>
+      fetch(`${base}/sessions/${session.session.id}/ask`, {
+        method: "POST",
+        headers: { ...headers, accept: "text/event-stream" },
+        body: new URLSearchParams({ line }),
+      });
+    const transcriptOf = (page: string) => page.match(/<ol id="transcript">[\s\S]*?<\/ol>/)?.[0] ?? "";
+
+    await (await ask("Первый вопрос")).text();
+    const afterAnswer = await (await fetch(`${base}/sessions/${session.session.id}`)).text();
+    const answered = transcriptOf(afterAnswer);
+    assert.equal(answered.includes("Первый вопрос"), true);
+    assert.equal(answered.includes("Склад принимает паллеты."), true);
+
+    const failed = await ask("Второй вопрос");
+    const failedBody = await failed.text();
+    assert.equal(failedBody.includes("event: failure"), true);
+    assert.equal(failedBody.includes("Склад принимает паллеты."), false);
+
+    const stored = trainer.readTranscript(session.session.id) ?? [];
+    assert.equal(
+      stored.some((line) => line.text === "Второй вопрос"),
+      true,
+    );
+    assert.equal(
+      stored.some((line) => line.kind === "ответ" && line.text !== "Склад принимает паллеты."),
+      false,
+    );
+
+    const afterFailure = await (await fetch(`${base}/sessions/${session.session.id}`)).text();
+    const failedTranscript = transcriptOf(afterFailure);
+    assert.equal(failedTranscript.includes("Второй вопрос"), true);
+    assert.equal(failedTranscript.includes("Модель вернула ошибку."), false);
+    assert.match(afterFailure, /if \(!response\.ok\) \{[\s\S]*?Ход не принят/);
+    assert.match(afterFailure, /await refreshTranscript\(\);/);
+
+    const before = (trainer.readTranscript(session.session.id) ?? []).length;
+    await (await ask("   ")).text();
+    assert.equal((trainer.readTranscript(session.session.id) ?? []).length, before);
+  } finally {
+    await close(server);
+  }
+});
+
+test("страница различает отказ ключа, перегрузку и сбой модели", async () => {
+  let calls = 0;
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete() {
+      calls += 1;
+      if (calls === 1) throw new ModelFailure("model", "auth");
+      if (calls === 2) throw new ModelFailure("model", "busy");
+      throw new ModelFailure("model", "rejected");
+    },
+  });
+  opened.push(trainer);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  const saved = trainer.saveCase({ customerName: "Север", title: "Классы сбоев", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  const approved = trainer.approveDossier({
+    caseId: saved.caseRecord.id,
+    material: "Склад принимает паллеты.",
+    serviceLayer: "",
+    crib: "",
+  });
+  assert.ok(approved.ok);
+  const session = trainer.openSession({
+    caseId: saved.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(session.ok);
+
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { "content-type": "application/x-www-form-urlencoded", origin: base };
+    const ask = (line: string, stream = false) =>
+      fetch(`${base}/sessions/${session.session.id}/ask`, {
+        method: "POST",
+        redirect: stream ? "follow" : "manual",
+        headers: stream ? { ...headers, accept: "text/event-stream" } : headers,
+        body: new URLSearchParams({ line }),
+      });
+
+    const auth = await ask("ключ");
+    assert.equal(auth.status, 303);
+    const location = auth.headers.get("location") ?? "";
+    assert.equal(location.includes("detail=auth"), true);
+    const authPage = await (await fetch(`${base}${location}`)).text();
+    assert.equal(authPage.includes("Секрет ключа не принят."), true);
+    assert.equal(authPage.includes("Модель вернула ошибку."), false);
+
+    const busy = await ask("перегрузка", true);
+    const busyBody = await busy.text();
+    assert.equal(busyBody.includes("Модель просит подождать"), true);
+    assert.equal(busyBody.includes("Секрет ключа не принят."), false);
+
+    const rejected = await ask("сбой", true);
+    const rejectedBody = await rejected.text();
+    assert.equal(rejectedBody.includes("Сбой на стороне модели."), true);
+    assert.equal(rejectedBody.includes("Модель просит подождать"), false);
   } finally {
     await close(server);
   }
