@@ -283,11 +283,12 @@ export type DeleteRecordResult =
 
 /**
  * Отказ удалить ключ.
- * open — ключ нужен открытой сессии. Секрет использованного ключа снимается, неиспользованный исчезает.
+ * open — ключ нужен открытой сессии. secret — средства ОС не убрали секрет из keychain.
+ * Секрет использованного ключа снимается, неиспользованный исчезает.
  */
 export type DeleteKeyResult =
   | { ok: true; removed: "key" | "secret" }
-  | { ok: false; reason: "missing" | "forbidden" | "open" };
+  | { ok: false; reason: "missing" | "forbidden" | "open" | "secret" };
 
 /** Ход подготовки одной тройки «проект + роль исполнителя + исполнитель». */
 export type PreparationRecord = {

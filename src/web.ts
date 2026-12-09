@@ -157,6 +157,7 @@ const DELETE_ERROR: Record<
   used: "Версию досье нельзя удалить: с ней открывали сессию.",
   open: "Ключ нельзя удалить: его использует открытая сессия.",
   confirm: "Подтвердите удаление.",
+  secret: "Средства ОС не убрали секрет ключа. Ключ остался на месте.",
 };
 
 /** Что страница говорит после удаления. */
@@ -2040,6 +2041,7 @@ function knownDeleteError(reason: string | null): string | undefined {
     reason === "current" ||
     reason === "used" ||
     reason === "open" ||
+    reason === "secret" ||
     reason === "confirm"
   ) {
     return DELETE_ERROR[reason];

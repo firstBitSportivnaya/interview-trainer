@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { openSecret, sealSecret } from "../src/os-secret.ts";
+import { openSecret, removeSecret, sealSecret } from "../src/os-secret.ts";
 
 const LINUX_FLAG = "INTERVIEW_TRAINER_LINUX_SEAL";
 const LINUX_KEY_PATH = "INTERVIEW_TRAINER_LINUX_SEAL_KEY";
@@ -92,4 +92,22 @@ test("Windows по-прежнему DPAPI и файл в каталоге вре
   assert.equal(sealed.startsWith("sealed:dpapi:"), true);
   assert.equal(openSecret(sealed), "секрет-окна");
   assert.equal(existsSync(LINUX_KEY), false);
+});
+
+test("снятие секрета не трогает свёрток, который лежит в самом хранилище", { skip: process.platform === "darwin" }, () => {
+  const before = process.env[LINUX_FLAG];
+  process.env[LINUX_FLAG] = "1";
+  try {
+    const sealed = sealSecret("секрет-снятия");
+    assert.equal(removeSecret(sealed), true);
+    assert.equal(openSecret(sealed), "секрет-снятия");
+    assert.equal(removeSecret(""), true);
+    assert.equal(removeSecret("открытый-текст-прежней-формы"), true);
+  } finally {
+    if (before === undefined) {
+      delete process.env[LINUX_FLAG];
+    } else {
+      process.env[LINUX_FLAG] = before;
+    }
+  }
 });

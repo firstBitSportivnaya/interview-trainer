@@ -773,9 +773,20 @@ function setVacuumPending(database: DatabaseSync, pending: boolean): void {
   database.prepare("DELETE FROM store_flags WHERE name = ?").run(PLAINTEXT_VACUUM);
 }
 
+/**
+ * Пустая колонка — метка снятого секрета, а не открытый текст.
+ * Такой ключ остаётся только ради названия в истории завершённых сессий.
+ */
+function isRemovedSecret(stored: string): boolean {
+  return stored === "";
+}
+
 function hasPlaintextSecret(database: DatabaseSync): boolean {
   const rows = database.prepare("SELECT secret FROM keys").all() as Row[];
-  return rows.some((row) => !isSealedSecret(textColumn(row, "secret")));
+  return rows.some((row) => {
+    const stored = textColumn(row, "secret");
+    return !isRemovedSecret(stored) && !isSealedSecret(stored);
+  });
 }
 
 /**
@@ -796,7 +807,7 @@ function sealPlaintextSecrets(database: DatabaseSync): void {
     : database.prepare("UPDATE keys SET secret = ? WHERE id = ?");
   for (const row of rows) {
     const stored = textColumn(row, "secret");
-    if (isSealedSecret(stored)) {
+    if (isRemovedSecret(stored) || isSealedSecret(stored)) {
       continue;
     }
     const id = textColumn(row, "id");

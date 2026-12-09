@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { DRAFT_TOKENS, liveModel, ModelFailure, type ModelPort, REPLY_TOKENS, REVIEW_TOKENS } from "./model.ts";
-import { sealSecret } from "./os-secret.ts";
+import { removeSecret, sealSecret } from "./os-secret.ts";
 import {
   type AcceptProposalResult,
   type AddSourceFileResult,
@@ -526,10 +526,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return { ok: false, reason: "forbidden" };
       }
       const keyId = draft.keyId.trim();
-      const row = database.prepare("SELECT id FROM keys WHERE id = ?").get(keyId);
+      const row = database.prepare("SELECT id, secret FROM keys WHERE id = ?").get(keyId) as Row | undefined;
       if (!row) {
         return { ok: false, reason: "missing" };
       }
+      const stored = textColumn(row, "secret");
       const open = database
         .prepare("SELECT id FROM sessions WHERE key_id = ? AND status = 'open' LIMIT 1")
         .get(keyId);
@@ -538,8 +539,14 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       }
       const used = database.prepare("SELECT id FROM sessions WHERE key_id = ? LIMIT 1").get(keyId) !== undefined;
       if (used) {
+        if (!removeSecret(stored)) {
+          return { ok: false, reason: "secret" };
+        }
         database.prepare("UPDATE keys SET secret = '', secret_tail = '' WHERE id = ?").run(keyId);
         return { ok: true, removed: "secret" };
+      }
+      if (!removeSecret(stored)) {
+        return { ok: false, reason: "secret" };
       }
       database.prepare("DELETE FROM keys WHERE id = ?").run(keyId);
       return { ok: true, removed: "key" };

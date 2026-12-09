@@ -174,7 +174,8 @@ test("проект без сессий уходит со связанными з
 });
 
 test("ключ открытой сессии не удаляется, неиспользованный исчезает, у использованного снимается секрет", async () => {
-  const trainer = start(tempDirectory(), reviewModel());
+  const directory = tempDirectory();
+  const trainer = start(directory, reviewModel());
   const prepared = prepare(trainer);
   const open = trainer.openSession(sessionFor(prepared, prepared.keyId));
   assert.ok(open.ok);
@@ -212,6 +213,17 @@ test("ключ открытой сессии не удаляется, неисп
     reason: "missing",
   });
   assert.deepEqual(trainer.deleteKey({ keyId: "нет-такого-ключа" }), { ok: false, reason: "missing" });
+
+  trainer.close();
+  const restarted = start(directory);
+  const kept = restarted.listKeys().find((key) => key.id === used.id);
+  assert.equal(kept?.secretRemoved, true);
+  assert.equal(kept?.modelName, "used-model");
+  assert.ok(restarted.readReview(finishedSession.session.id));
+  assert.deepEqual(restarted.openSession(sessionFor(prepared, used.id, "руководитель проекта")), {
+    ok: false,
+    reason: "missing",
+  });
 });
 
 test("файл удаляется в любой момент, а досье и снимок сессии сохраняют текст", () => {
