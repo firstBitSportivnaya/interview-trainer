@@ -4056,6 +4056,102 @@ test("веб открывает сессию внутренней команды
   }
 });
 
+test("страница внутренней команды просит первый вопрос через POST", async () => {
+  const calls: string[] = [];
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete(call) {
+      calls.push(call.messages[0]?.text ?? "");
+      yield "Вопрос внутренней команды.";
+    },
+  });
+  opened.push(trainer);
+  assert.ok(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+    }).ok,
+  );
+  const keyId = trainer.listKeys()[0]?.id;
+  assert.ok(keyId);
+  trainer.saveProfile({
+    resume: "РЕЗЮМЕ-ПЕРВЫЙ-ВОПРОС",
+    portfolio: "",
+    cases: "",
+  });
+  const saved = trainer.saveCase({ customerName: "Север", title: "Первый вопрос команды", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  assert.ok(
+    trainer.writePreparation({
+      caseId: saved.caseRecord.id,
+      role: "аналитик",
+      executorId: "владелец",
+      note: "ПОДГОТОВКА-ПЕРВЫЙ-ВОПРОС",
+    }).ok,
+  );
+  const approved = trainer.approveDossier({
+    caseId: saved.caseRecord.id,
+    material: "МАТЕРИАЛ-ПЕРВОГО-ВОПРОСА",
+    serviceLayer: "СЛУЖЕБНЫЙ-ПЕРВЫЙ-ВОПРОС",
+    crib: "ШПАРГАЛКА-ПЕРВЫЙ-ВОПРОС",
+  });
+  assert.ok(approved.ok);
+  const session = trainer.openSession({
+    caseId: saved.caseRecord.id,
+    dossierId: approved.dossier.id,
+    side: "внутренняя команда",
+    character: "руководитель проекта",
+    role: "аналитик",
+    executorId: "владелец",
+    keyId,
+  });
+  assert.ok(session.ok);
+  const sessionId = session.session.id;
+
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+
+    const page = await (await fetch(`${base}/sessions/${sessionId}`)).text();
+    assert.equal(page.includes("openFirst();"), true);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(trainer.readTranscript(sessionId), []);
+
+    const post = await fetch(`${base}/sessions/${sessionId}/opening`, { method: "POST" });
+    assert.equal(post.status, 200);
+    await post.text();
+    assert.equal(calls.length, 1);
+    const input = calls[0] ?? "";
+    assert.equal(input.includes("аналитик"), true);
+    assert.equal(input.includes("МАТЕРИАЛ-ПЕРВОГО-ВОПРОСА"), true);
+    assert.equal(input.includes("СЛУЖЕБНЫЙ-ПЕРВЫЙ-ВОПРОС"), false);
+    assert.equal(input.includes("ШПАРГАЛКА-ПЕРВЫЙ-ВОПРОС"), false);
+    assert.equal(input.includes("РЕЗЮМЕ-ПЕРВЫЙ-ВОПРОС"), false);
+    assert.equal(input.includes("ПОДГОТОВКА-ПЕРВЫЙ-ВОПРОС"), false);
+    const questions = (trainer.readTranscript(sessionId) ?? []).filter((line) => line.kind === "вопрос");
+    assert.deepEqual(
+      questions.map((line) => [line.speaker, line.text]),
+      [["персонаж", "Вопрос внутренней команды."]],
+    );
+
+    const again = await fetch(`${base}/sessions/${sessionId}/opening`, { method: "POST" });
+    assert.equal(again.status, 200);
+    await again.text();
+    assert.equal(calls.length, 1);
+    assert.equal(
+      (trainer.readTranscript(sessionId) ?? []).filter((line) => line.kind === "вопрос").length,
+      1,
+    );
+
+    const shown = await (await fetch(`${base}/sessions/${sessionId}`)).text();
+    assert.equal(shown.includes("Вопрос внутренней команды."), true);
+  } finally {
+    await close(server);
+  }
+});
+
 test("сбой персонажа оставляет реплику исполнителя и показывает её без перезагрузки", async () => {
   let calls = 0;
   const trainer = openTrainer(tempDirectory(), {

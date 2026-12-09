@@ -1474,8 +1474,7 @@ function renderSession(trainer: Trainer, session: SessionRecord, error?: string,
   const key = trainer.listKeys().find((itemKey) => itemKey.id === session.keyId);
   const keyLabel = key ? `${PROTOCOL_LABEL[key.protocol]} — ${key.modelName}` : "ключ сессии не найден";
   const open = session.status === "open";
-  const needsOpening =
-    open && (roleSession || session.side === "заказчик") && !lines.some((line) => line.kind === "вопрос");
+  const needsOpening = open && !lines.some((line) => line.kind === "вопрос");
   const title = roleSession ? `Сессия по роли: ${session.role}` : item ? `${item.customerName} — ${item.title}` : "Сессия";
   const voiceLabel = roleSession ? "Интервьюер по роли" : "Персонаж";
   const voiceLetter = roleSession ? "И" : "П";
