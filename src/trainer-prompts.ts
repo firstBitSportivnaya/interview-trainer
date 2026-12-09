@@ -3,6 +3,7 @@ import type {
   DossierLayers,
   OwnerProfile,
   PreparationEntry,
+  RolePreparationEntry,
   Side,
   SourceFileRecord,
   TranscriptLine,
@@ -351,6 +352,151 @@ export function appendLayer(current: string, addition: string): string {
   const base = current.trim();
   const next = addition.trim();
   return base ? `${base}\n\n${next}` : next;
+}
+
+/** Первый вопрос сессии по роли. Один вопрос и пауза. */
+export const ROLE_OPENING_TASK = "Задай один вопрос по роли и материалам подготовки и остановись.";
+
+/** Ответ интервьюера по роли: один вопрос, без подсказки и без списка. */
+export const ROLE_REPLY_TASK =
+  "Ответь на реплику исполнителя одним вопросом по роли и материалам подготовки. Не подсказывай ответ и не перечисляй вопросы списком.";
+
+/** Стенограмма сессии по роли: голос интервьюера назван своим именем, не «персонаж». */
+function roleHistoryText(history: readonly TranscriptLine[]): string {
+  if (history.length === 0) {
+    return "пока пусто";
+  }
+  return history
+    .map((line) => `${line.speaker === "персонаж" ? "интервьюер по роли" : "исполнитель"}: ${line.text}`)
+    .join("\n");
+}
+
+/** Ход подготовки сессии по роли. Идентификатор пробела остаётся рядом: поздний разбор его закрывает. */
+export function rolePreparationLog(notes: readonly string[], entries: readonly RolePreparationEntry[]): string {
+  const parts = [...notes];
+  for (const entry of entries) {
+    if (entry.status !== "open") {
+      continue;
+    }
+    if (entry.kind === "gap") {
+      parts.push(`Пробел ${entry.id}: ${entry.text}`);
+    } else if (entry.kind === "watch") {
+      parts.push(`Сигнал следить: ${entry.text}`);
+    } else if (entry.kind === "divergence") {
+      parts.push(`Расхождение: ${entry.text}`);
+    } else {
+      parts.push(`Линия: ${entry.text}`);
+    }
+  }
+  return parts.join("\n");
+}
+
+/**
+ * Задание интервьюеру по роли.
+ * Профиль, текст роли, уточнение и вопросы — единственные материалы подготовки.
+ * Заказчика, досье и файлов проекта у этой сессии нет.
+ */
+export function roleInterviewPrompt(input: {
+  role: string;
+  roleText: string;
+  configuration: string;
+  knowledgeArea: string;
+  mustAsk: readonly string[];
+  profile: OwnerProfile;
+  notes: readonly string[];
+  entries: readonly RolePreparationEntry[];
+  history: readonly TranscriptLine[];
+  task: string;
+}): string {
+  const preparation = rolePreparationLog(input.notes, input.entries);
+  return [
+    `Ты — интервьюер по роли «${input.role}», единственный голос этой сессии.`,
+    "Спрашивай по роли и материалам подготовки. Числовой оценки не ставь.",
+    "Заказчика, досье, служебного слоя и файлов проекта у этой сессии нет. Не выдумывай их.",
+    "Профиль нужен, чтобы спрашивать про опыт. Формулировку профиля не произноси и не подсказывай.",
+    "",
+    "Текст роли:",
+    input.roleText || "не задан",
+    "",
+    `Уточнение: конфигурация — ${input.configuration || "не задана"}; область знаний — ${input.knowledgeArea || "не задана"}.`,
+    "",
+    "Вопросы, которые должны прозвучать:",
+    input.mustAsk.length > 0 ? input.mustAsk.map((question) => `- ${question}`).join("\n") : "нет",
+    "",
+    "Профиль исполнителя:",
+    "Резюме:",
+    input.profile.resume,
+    "Портфолио:",
+    input.profile.portfolio,
+    "Кейсы:",
+    input.profile.cases,
+    "",
+    "Ход подготовки:",
+    preparation || "нет",
+    "",
+    "Стенограмма:",
+    roleHistoryText(input.history),
+    "",
+    input.task,
+  ].join("\n");
+}
+
+/**
+ * Задание на разбор сессии по роли.
+ * Числовой оценки нет, досье нет: предложения правок всегда пустой массив.
+ */
+export function roleReviewPrompt(input: {
+  role: string;
+  roleText: string;
+  configuration: string;
+  knowledgeArea: string;
+  mustAsk: readonly string[];
+  profile: OwnerProfile;
+  notes: readonly string[];
+  entries: readonly RolePreparationEntry[];
+  history: readonly TranscriptLine[];
+  part?: { number: number; total: number };
+}): string {
+  const gaps = input.entries.filter((entry) => entry.kind === "gap" && entry.status === "open");
+  return [
+    "Разбери законченную сессию по роли.",
+    ...(input.part
+      ? [`Часть ${input.part.number} из ${input.part.total}. Разбери только приведённые реплики.`]
+      : []),
+    "Числовой оценки не ставь.",
+    "Отметь, где ответ разошёлся с текстом роли и уточнением.",
+    "Отметь, какие вопросы, которые должны были прозвучать, не прозвучали.",
+    ...(input.part ? ["В тексте разбора отмечай только то, что видно по этой части стенограммы."] : []),
+    "В конце, с новой строки, напиши маркер ХОД и следом один JSON-объект.",
+    "Поля JSON: gaps, watch, divergence — массивы строк; covered — массив идентификаторов открытых пробелов; line — строка линии поведения; proposals — всегда пустой массив, досье у сессии по роли нет.",
+    "В covered ставь идентификатор пробела, который в этой сессии прозвучал. Своя формулировка пробел не закрывает.",
+    "Числовой оценки нет и в JSON.",
+    "",
+    "Открытые пробелы:",
+    gaps.length > 0 ? gaps.map((gap) => `${gap.id}: ${gap.text}`).join("\n") : "нет",
+    "",
+    "Текст роли:",
+    input.roleText || "не задан",
+    "",
+    `Уточнение: конфигурация — ${input.configuration || "не задана"}; область знаний — ${input.knowledgeArea || "не задана"}.`,
+    "",
+    "Вопросы, которые должны прозвучать:",
+    input.mustAsk.length > 0 ? input.mustAsk.map((question) => `- ${question}`).join("\n") : "нет",
+    "",
+    "Профиль исполнителя:",
+    "Резюме:",
+    input.profile.resume,
+    "Портфолио:",
+    input.profile.portfolio,
+    "Кейсы:",
+    input.profile.cases,
+    "",
+    "Ход подготовки:",
+    rolePreparationLog(input.notes, input.entries) || "нет",
+    "",
+    "Стенограмма:",
+    roleHistoryText(input.history),
+  ].join("\n");
 }
 
 /** Читает три слоя из ответа модели. Чужой текст черновиком не становится. */

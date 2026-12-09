@@ -31,7 +31,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 7;
+export const STORE_VERSION = 8;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
 
@@ -62,6 +62,20 @@ function roleTablesSql(roles: string): string {
 
     CREATE INDEX IF NOT EXISTS role_preparation_notes_key
       ON role_preparation_notes(role, executor_id, configuration, knowledge_area);
+
+    CREATE TABLE IF NOT EXISTS role_preparation_entries (
+      id TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK (role IN (${roles})),
+      executor_id TEXT NOT NULL,
+      configuration TEXT NOT NULL DEFAULT '',
+      knowledge_area TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL CHECK (kind IN ('gap', 'watch', 'divergence', 'line')),
+      body TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'closed'))
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS role_preparation_entries_key
+      ON role_preparation_entries(role, executor_id, configuration, knowledge_area);
   `;
 }
 
@@ -604,6 +618,12 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
     version: 7,
     apply(database) {
       ensureSessionKindShape(database);
+      database.exec(roleTablesSql(sqlTextList(PERFORMER_ROLES)));
+    },
+  },
+  {
+    version: 8,
+    apply(database) {
       database.exec(roleTablesSql(sqlTextList(PERFORMER_ROLES)));
     },
   },
