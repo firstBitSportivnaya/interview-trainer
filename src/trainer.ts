@@ -10,6 +10,8 @@ import {
   type AssignmentRecord,
   type CaseRecord,
   type CustomerRecord,
+  type DeleteKeyResult,
+  type DeleteRecordResult,
   type DismissPreparationResult,
   DOSSIER_LAYER_NAMES,
   type DossierLayers,
@@ -86,6 +88,7 @@ import {
 } from "./trainer-review.ts";
 import {
   inTransaction,
+  integerColumn,
   isUniqueConstraint,
   keyTail,
   openTrainerStore,
@@ -138,6 +141,8 @@ export type {
   AssignmentRecord,
   AssignExecutorResult,
   RevokeAssignmentResult,
+  DeleteRecordResult,
+  DeleteKeyResult,
   PreparationRecord,
   PreparationDraft,
   WritePreparationResult,
@@ -489,7 +494,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     /** Возвращает сохранённые ключи без секрета целиком. Секрет не расшифровывается: хвост записан при сохранении. */
     listKeys(): KeySummary[] {
       const rows = database
-        .prepare("SELECT id, protocol, base_address, model_name, secret_tail FROM keys ORDER BY rowid")
+        .prepare(
+          `SELECT id, protocol, base_address, model_name, secret_tail, secret = '' AS secret_removed
+           FROM keys ORDER BY rowid`,
+        )
         .all() as Row[];
       return rows.map((row) => {
         const protocol = textColumn(row, "protocol");
@@ -502,8 +510,39 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
           baseAddress: textColumn(row, "base_address"),
           modelName: textColumn(row, "model_name"),
           secretPreview: tailPreview(textColumn(row, "secret_tail")),
+          secretRemoved: integerColumn(row, "secret_removed") === 1,
         };
       });
+    },
+
+    /**
+     * Удаляет ключ по ADR-0022.
+     * Ключ открытой сессии не трогает. Неиспользованный ключ исчезает целиком.
+     * У ключа завершённых сессий снимается секрет, название остаётся в истории и для новой сессии не годится.
+     * Удаляет владелец.
+     */
+    deleteKey(draft: { keyId: string; executorId?: string }): DeleteKeyResult {
+      if (foreignExecutor(draft.executorId)) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const keyId = draft.keyId.trim();
+      const row = database.prepare("SELECT id FROM keys WHERE id = ?").get(keyId);
+      if (!row) {
+        return { ok: false, reason: "missing" };
+      }
+      const open = database
+        .prepare("SELECT id FROM sessions WHERE key_id = ? AND status = 'open' LIMIT 1")
+        .get(keyId);
+      if (open) {
+        return { ok: false, reason: "open" };
+      }
+      const used = database.prepare("SELECT id FROM sessions WHERE key_id = ? LIMIT 1").get(keyId) !== undefined;
+      if (used) {
+        database.prepare("UPDATE keys SET secret = '', secret_tail = '' WHERE id = ?").run(keyId);
+        return { ok: true, removed: "secret" };
+      }
+      database.prepare("DELETE FROM keys WHERE id = ?").run(keyId);
+      return { ok: true, removed: "key" };
     },
 
     /**
@@ -621,6 +660,60 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /**
+     * Удаляет заказчика по ADR-0022.
+     * Заказчика с проектами удалить нельзя. Удаляет владелец.
+     */
+    deleteCustomer(draft: { customerId: string; executorId?: string }): DeleteRecordResult {
+      if (foreignExecutor(draft.executorId)) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const customerId = draft.customerId.trim();
+      const row = database.prepare("SELECT id FROM customers WHERE id = ?").get(customerId);
+      if (!row) {
+        return { ok: false, reason: "missing" };
+      }
+      const project = database.prepare("SELECT id FROM cases WHERE customer_id = ? LIMIT 1").get(customerId);
+      if (project) {
+        return { ok: false, reason: "referenced" };
+      }
+      database.prepare("DELETE FROM customers WHERE id = ?").run(customerId);
+      return { ok: true };
+    },
+
+    /**
+     * Удаляет проект по ADR-0022.
+     * Проект с открытой или завершённой сессией удалить нельзя: стенограмма и разбор остаются.
+     * Проект без сессий уходит вместе с файлами, версиями досье, назначениями и ходом подготовки.
+     * Удаляет владелец.
+     */
+    deleteCase(draft: { caseId: string; executorId?: string }): DeleteRecordResult {
+      if (foreignExecutor(draft.executorId)) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const caseId = draft.caseId.trim();
+      if (!caseExists(caseId)) {
+        return { ok: false, reason: "missing" };
+      }
+      if (database.prepare("SELECT id FROM sessions WHERE case_id = ? LIMIT 1").get(caseId)) {
+        return { ok: false, reason: "sessions" };
+      }
+      inTransaction(database, () => {
+        database
+          .prepare("DELETE FROM source_places WHERE file_id IN (SELECT id FROM source_files WHERE case_id = ?)")
+          .run(caseId);
+        database.prepare("DELETE FROM source_files WHERE case_id = ?").run(caseId);
+        database.prepare("DELETE FROM unread_files WHERE case_id = ?").run(caseId);
+        database.prepare("DELETE FROM dossiers WHERE case_id = ?").run(caseId);
+        database.prepare("DELETE FROM assignments WHERE case_id = ?").run(caseId);
+        database.prepare("DELETE FROM preparation_notes WHERE case_id = ?").run(caseId);
+        database.prepare("DELETE FROM preparation_entries WHERE case_id = ?").run(caseId);
+        database.prepare("DELETE FROM case_characters WHERE case_id = ?").run(caseId);
+        database.prepare("DELETE FROM cases WHERE id = ?").run(caseId);
+      });
+      return { ok: true };
+    },
+
+    /**
      * Ставит или снимает отметку «портфолио уже отправлено».
      * Другие поля проекта и досье не меняет. Неизвестного проекта нет.
      */
@@ -729,6 +822,27 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return [];
       }
       return loadSourceFiles(caseId);
+    },
+
+    /**
+     * Убирает файл проекта по ADR-0022.
+     * Файл исчезает из материалов будущих черновиков. Утверждённое досье и снимки сессий сохраняют текст.
+     * Удаляет владелец.
+     */
+    deleteSourceFile(draft: { fileId: string; executorId?: string }): DeleteRecordResult {
+      if (foreignExecutor(draft.executorId)) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const fileId = draft.fileId.trim();
+      const row = database.prepare("SELECT id FROM source_files WHERE id = ?").get(fileId);
+      if (!row) {
+        return { ok: false, reason: "missing" };
+      }
+      inTransaction(database, () => {
+        database.prepare("DELETE FROM source_places WHERE file_id = ?").run(fileId);
+        database.prepare("DELETE FROM source_files WHERE id = ?").run(fileId);
+      });
+      return { ok: true };
     },
 
     /**
@@ -912,6 +1026,49 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       return row ? readDossierRecord(row) : undefined;
     },
 
+    /** Возвращает версии досье проекта, новые первыми. Нет проекта — списка нет. */
+    listDossiers(caseId: string): DossierRecord[] {
+      const id = caseId.trim();
+      if (!id || !caseExists(id)) {
+        return [];
+      }
+      const rows = database
+        .prepare(
+          `SELECT id, case_id, material, service_layer, crib, created_at
+           FROM dossiers WHERE case_id = ? ORDER BY rowid DESC`,
+        )
+        .all(id) as Row[];
+      return rows.map((row) => readDossierRecord(row));
+    },
+
+    /**
+     * Удаляет версию досье по ADR-0022.
+     * Текущую утверждённую версию и версию, с которой открывали сессию, удалить нельзя.
+     * Удаляет владелец.
+     */
+    deleteDossier(draft: { dossierId: string; executorId?: string }): DeleteRecordResult {
+      if (foreignExecutor(draft.executorId)) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const dossierId = draft.dossierId.trim();
+      const row = database.prepare("SELECT case_id FROM dossiers WHERE id = ?").get(dossierId) as Row | undefined;
+      if (!row) {
+        return { ok: false, reason: "missing" };
+      }
+      const caseId = textColumn(row, "case_id");
+      const current = database
+        .prepare("SELECT id FROM dossiers WHERE case_id = ? ORDER BY rowid DESC LIMIT 1")
+        .get(caseId) as Row | undefined;
+      if (current && textColumn(current, "id") === dossierId) {
+        return { ok: false, reason: "current" };
+      }
+      if (database.prepare("SELECT id FROM sessions WHERE dossier_id = ? LIMIT 1").get(dossierId)) {
+        return { ok: false, reason: "used" };
+      }
+      database.prepare("DELETE FROM dossiers WHERE id = ?").run(dossierId);
+      return { ok: true };
+    },
+
     /**
      * Назначает исполнителя на проект.
      * Владельцу строка не нужна: он открывает любой свой проект. Повтор той же пары вторую строку не создаёт.
@@ -1002,8 +1159,14 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       }
 
       const dossier = database.prepare("SELECT case_id FROM dossiers WHERE id = ?").get(dossierId) as Row | undefined;
-      const key = database.prepare("SELECT id FROM keys WHERE id = ?").get(keyId);
-      if (!caseExists(caseId) || !dossier || textColumn(dossier, "case_id") !== caseId || !key) {
+      const key = database.prepare("SELECT id, secret FROM keys WHERE id = ?").get(keyId) as Row | undefined;
+      if (
+        !caseExists(caseId) ||
+        !dossier ||
+        textColumn(dossier, "case_id") !== caseId ||
+        !key ||
+        textColumn(key, "secret") === ""
+      ) {
         return { ok: false, reason: "missing" };
       }
       if (executorId !== OWNER_EXECUTOR_ID && !assignmentExists(executorId, caseId)) {

@@ -22,6 +22,8 @@ import {
   type AssignExecutorResult,
   type AssignmentRecord,
   type DismissPreparationResult,
+  type DeleteKeyResult,
+  type DeleteRecordResult,
   type FinishSessionResult,
   type OpenSessionResult,
   type OwnerProfile,
@@ -94,9 +96,25 @@ type Trainer = {
   revokeAssignment(draft: { executorId: string; caseId: string; actorId?: string }): RevokeAssignmentResult;
   listUnreadFiles(caseId: string): UnreadFileRecord[];
   listAssignments(caseId: string): AssignmentRecord[];
+  deleteCustomer(draft: { customerId: string }): DeleteRecordResult;
+  deleteCase(draft: { caseId: string }): DeleteRecordResult;
+  deleteKey(draft: { keyId: string }): DeleteKeyResult;
+  deleteSourceFile(draft: { fileId: string }): DeleteRecordResult;
+  listDossiers(caseId: string): DossierRecord[];
+  deleteDossier(draft: { dossierId: string }): DeleteRecordResult;
 };
 
-type CaseAction = "draft" | "approve" | "session" | "file" | "portfolio" | "preparation" | "assignment";
+type CaseAction =
+  | "draft"
+  | "approve"
+  | "session"
+  | "file"
+  | "portfolio"
+  | "preparation"
+  | "assignment"
+  | "delete"
+  | "file-delete"
+  | "dossier-delete";
 type SessionAction = "opening" | "ask" | "finish";
 
 const PROTOCOL_LABEL: Record<KeySummary["protocol"], string> = {
@@ -124,6 +142,31 @@ const CASE_ERROR: Record<Exclude<SaveCaseResult, { ok: true }>["reason"], string
 const APPROVE_ERROR: Record<"incomplete" | "forbidden", string> = {
   incomplete: "Пустое досье не утверждается: заполните хотя бы один слой.",
   forbidden: "Досье утверждает владелец.",
+};
+
+/** Фразы отказа удаления. Причина относится к той записи, которую владелец убирает. */
+const DELETE_ERROR: Record<
+  Exclude<DeleteRecordResult, { ok: true }>["reason"] | Exclude<DeleteKeyResult, { ok: true }>["reason"] | "confirm",
+  string
+> = {
+  missing: "Запись не найдена.",
+  forbidden: "Удаляет владелец.",
+  referenced: "Заказчика нельзя удалить: у него есть проекты.",
+  sessions: "Проект нельзя удалить: по нему есть сессии.",
+  current: "Текущую утверждённую версию досье удалить нельзя.",
+  used: "Версию досье нельзя удалить: с ней открывали сессию.",
+  open: "Ключ нельзя удалить: его использует открытая сессия.",
+  confirm: "Подтвердите удаление.",
+};
+
+/** Что страница говорит после удаления. */
+const DELETED_NOTICE: Record<string, string> = {
+  customer: "Заказчик удалён.",
+  project: "Проект удалён вместе с файлами, версиями досье, назначениями и ходом подготовки.",
+  key: "Ключ удалён.",
+  "key-secret": "Секрет ключа удалён. Название осталось в истории завершённых сессий.",
+  file: "Файл удалён. Утверждённое досье и снимки сессий сохранили текст.",
+  dossier: "Версия досье удалена.",
 };
 
 const SESSION_ERROR: Record<Exclude<OpenSessionResult, { ok: true }>["reason"] | "character" | "voice", string> = {
@@ -301,6 +344,7 @@ function page(title: string, body: string, section: ShellSection): string {
     input, select, textarea { display: block; width: 100%; margin-top: 7px; border: 1px solid #e4e5ef; background: #fff; border-radius: 10px; padding: 11px 12px; color: var(--ink); font-weight: 400; }
     textarea { min-height: 100px; resize: vertical; }
     button { margin-top: 0.5rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: #4d5265; padding: 10px 15px; font-weight: 700; }
+    button.danger { border-color: #fecdd3; color: #9f1239; }
     button:hover, .actions a:hover { border-color: #c8c3f4; }
     button.primary, a.primary { display: inline-flex; align-items: center; background: var(--purple); border: 1px solid var(--purple); border-radius: 10px; color: #fff; padding: 10px 15px; text-decoration: none; font-weight: 700; }
     button.primary:hover, a.primary:hover { background: var(--purple-dark); color: #fff; }
@@ -422,6 +466,39 @@ function notice(error?: string): string {
   return error ? `<p class="error">${escapeHtml(error)}</p>` : "";
 }
 
+/** Отметка об удалении: страница говорит, что именно убрано. */
+function done(text?: string): string {
+  return text ? `<p class="status" id="deleted">${escapeHtml(text)}</p>` : "";
+}
+
+/**
+ * Кнопка удаления и окно подтверждения.
+ * Окно называет запись; форма несёт подтверждение и, если нужно, идентификатор записи.
+ */
+function deleteControl(options: {
+  id: string;
+  title: string;
+  text: string;
+  action: string;
+  field?: { name: string; value: string };
+  button: string;
+}): string {
+  const hidden = options.field
+    ? `<input type="hidden" name="${escapeHtml(options.field.name)}" value="${escapeHtml(options.field.value)}">`
+    : "";
+  return `<button type="button" class="danger" data-open="${escapeHtml(options.id)}">${escapeHtml(options.button)}</button>
+    ${shellDialog(
+      options.id,
+      options.title,
+      `<p>${escapeHtml(options.text)}</p>
+      <form method="post" action="${escapeHtml(options.action)}">
+        ${hidden}
+        <input type="hidden" name="confirm" value="1">
+        <button type="submit" class="danger">${escapeHtml(options.button)}</button>
+      </form>`,
+    )}`;
+}
+
 /** Шапка страницы. Общая карточка на всё тело не надевается: карточка остаётся у блока. */
 function pageHeading(
   title: string,
@@ -450,15 +527,31 @@ function casePath(id: string, suffix = ""): string {
 }
 
 /** Собирает страницу ключей. Секрет берётся только из уже скрытого списка. */
-function renderKeys(keys: KeySummary[], proxy: string | undefined, error?: string, proxyError?: string): string {
+function renderKeys(
+  keys: KeySummary[],
+  proxy: string | undefined,
+  error?: string,
+  proxyError?: string,
+  deleteError?: string,
+  deleted?: string,
+): string {
   const items =
     keys.length === 0
       ? "<p>Ключей пока нет.</p>"
       : `<ul>${keys
-          .map(
-            (key) =>
-              `<li><span>${escapeHtml(PROTOCOL_LABEL[key.protocol])}</span> <span>${escapeHtml(key.baseAddress)}</span> <span>${escapeHtml(key.modelName)}</span> <code>${escapeHtml(key.secretPreview)}</code></li>`,
-          )
+          .map((key) => {
+            const state = key.secretRemoved
+              ? `<span class="status warn">Секрет удалён</span>`
+              : deleteControl({
+                  id: `delete-key-${key.id}`,
+                  title: "Удалить ключ",
+                  text: `Удалить ключ «${key.modelName}»? Неиспользованный ключ исчезнет целиком. У ключа завершённых сессий секрет удалится, а название останется в их истории. Ключ открытой сессии удалить нельзя.`,
+                  action: "/keys/delete",
+                  field: { name: "keyId", value: key.id },
+                  button: "Удалить ключ",
+                });
+            return `<li><span>${escapeHtml(PROTOCOL_LABEL[key.protocol])}</span> <span>${escapeHtml(key.baseAddress)}</span> <span>${escapeHtml(key.modelName)}</span> <code>${escapeHtml(key.secretPreview)}</code> ${state}</li>`;
+          })
           .join("")}</ul>`;
 
   return page(
@@ -468,6 +561,8 @@ function renderKeys(keys: KeySummary[], proxy: string | undefined, error?: strin
       subtitle: "Тренажёр открыт только на этом компьютере и не спрашивает пароль.",
     })}
   ${notice(error)}
+  ${notice(deleteError)}
+  ${done(deleted)}
   <div class="card sheet">
   <form method="post" action="/keys">
     <div class="form-grid">
@@ -708,7 +803,7 @@ function firstProjectForm(): string {
     )}`;
 }
 
-function renderCases(trainer: Trainer, error?: string): string {
+function renderCases(trainer: Trainer, error?: string, deleteError?: string, deleted?: string): string {
   const customers = trainer.listCustomers();
   const cases = trainer.listCases();
   const items =
@@ -719,6 +814,23 @@ function renderCases(trainer: Trainer, error?: string): string {
             (item) =>
               `<li>${escapeHtml(item.customerName)} — <a href="${escapeHtml(casePath(item.id))}">${escapeHtml(item.title)}</a></li>`,
           )
+          .join("")}</ul>`;
+  const customerItems =
+    customers.length === 0
+      ? "<p>Заказчиков пока нет.</p>"
+      : `<ul id="customers">${customers
+          .map((customer) => {
+            const projects = cases.filter((item) => item.customerId === customer.id).length;
+            const count = projects === 0 ? "проектов нет" : `проектов: ${projects}`;
+            return `<li><span>${escapeHtml(customer.name)} — ${escapeHtml(count)}</span> ${deleteControl({
+              id: `delete-customer-${customer.id}`,
+              title: "Удалить заказчика",
+              text: `Удалить заказчика «${customer.name}»? Заказчика с проектами удалить нельзя.`,
+              action: "/customers/delete",
+              field: { name: "customerId", value: customer.id },
+              button: "Удалить заказчика",
+            })}</li>`;
+          })
           .join("")}</ul>`;
   const addCase =
     customers.length === 0
@@ -752,6 +864,8 @@ function renderCases(trainer: Trainer, error?: string): string {
       subtitle: "Заказчик и первый проект заводятся вместе. Следующий проект остаётся у того же заказчика.",
     })}
     ${notice(error)}
+    ${notice(deleteError)}
+    ${done(deleted)}
     <section class="card">
       <h2>Новый заказчик</h2>
       ${firstProjectForm()}
@@ -763,6 +877,11 @@ function renderCases(trainer: Trainer, error?: string): string {
     <section class="card">
       <h2>Все проекты</h2>
       ${items}
+    </section>
+    <section class="card">
+      <h2>Заказчики</h2>
+      <p>Заказчик удаляется, только когда у него не осталось проектов.</p>
+      ${customerItems}
     </section>`,
     "projects",
   );
@@ -809,7 +928,7 @@ function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string
     <p>Утверждённого досье ещё нет. Сессия не открывается.</p>
   </section>`;
   }
-  const keys = trainer.listKeys();
+  const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
   const voices = customerVoices(item.characters);
   const buttons = (Object.entries(LAYER_LABEL) as [DossierLayerName, string][])
     .map(
@@ -1285,7 +1404,16 @@ function renderSourceFiles(trainer: Trainer, item: CaseRecord, error?: string): 
                 : `<div class="files">${own
                     .map(
                       (file) =>
-                        `<div class="session-row"><span class="mark" aria-hidden="true">▤</span><span>${escapeHtml(file.name)} — ${escapeHtml(label)}, ${file.extractedText.length} знаков</span><span class="status">Прочитан</span></div>`,
+                        `<div class="session-row"><span class="mark" aria-hidden="true">▤</span><span>${escapeHtml(file.name)} — ${escapeHtml(label)}, ${file.extractedText.length} знаков</span><span class="status">Прочитан</span>${deleteControl(
+                          {
+                            id: `delete-file-${file.id}`,
+                            title: "Удалить файл",
+                            text: `Удалить файл «${file.name}»? Он исчезнет из будущих черновиков. Утверждённое досье и снимки открытых и завершённых сессий сохранят текст.`,
+                            action: casePath(item.id, "/file-delete"),
+                            field: { name: "fileId", value: file.id },
+                            button: "Удалить файл",
+                          },
+                        )}</div>`,
                     )
                     .join("")}</div>`;
             return `<h3>${escapeHtml(label)}</h3>${list}`;
@@ -1535,6 +1663,40 @@ async function streamDraft(
   }
 }
 
+/** Версии досье проекта. Текущую страница не предлагает удалить: ядро её всё равно не отдаст. */
+function dossierVersionsBlock(trainer: Trainer, item: CaseRecord): string {
+  const versions = trainer.listDossiers(item.id);
+  if (versions.length === 0) {
+    return `<section class="card">
+      <h2>Версии досье</h2>
+      <p>Утверждённых версий пока нет.</p>
+    </section>`;
+  }
+  const current = trainer.readApprovedDossier(item.id);
+  const rows = versions
+    .map((version) => {
+      const when = version.createdAt ? version.createdAt.slice(0, 16).replace("T", " ") : "версия прежней формы";
+      const state =
+        version.id === current?.id
+          ? `<span class="status">Текущая</span>`
+          : deleteControl({
+              id: `delete-dossier-${version.id}`,
+              title: "Удалить версию досье",
+              text: `Удалить версию досье от ${when}? Версию, с которой открывали сессию, удалить нельзя. Текущая версия остаётся.`,
+              action: casePath(item.id, "/dossier-delete"),
+              field: { name: "dossierId", value: version.id },
+              button: "Удалить версию",
+            });
+      return `<li><span>${escapeHtml(when)}</span> ${state}</li>`;
+    })
+    .join("");
+  return `<section class="card">
+    <h2>Версии досье</h2>
+    <p>Текущая утверждённая версия — последняя. Удалить можно только версию старше неё, с которой не открывали сессию.</p>
+    <ul id="dossier-versions">${rows}</ul>
+  </section>`;
+}
+
 function renderCase(
   trainer: Trainer,
   item: CaseRecord,
@@ -1544,8 +1706,10 @@ function renderCase(
   fileError?: string,
   assignmentError?: string,
   layer: DossierLayerName = "material",
+  deleteError?: string,
+  deleted?: string,
 ): string {
-  const keys = trainer.listKeys();
+  const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
   const draftForm =
     keys.length === 0
       ? "<p>Сначала сохраните ключ.</p>"
@@ -1576,9 +1740,12 @@ function renderCase(
       subtitle: `Голоса заказчика: ${customerVoices(item.characters).join(", ")}`,
       actions: `<button type="button" data-open="project-file">Добавить файл</button>${openLink}`,
     })}
+    ${notice(deleteError)}
+    ${done(deleted)}
     <div class="columns">
       <div class="stack">
         ${approvedBlock(trainer, item, sessionError, layer)}
+        ${dossierVersionsBlock(trainer, item)}
         ${renderSourceFiles(trainer, item, fileError)}
       </div>
       <div class="stack">
@@ -1613,6 +1780,17 @@ function renderCase(
         <p id="draft-error" class="error-box" hidden></p>
       </div>
       ${draftForm}
+    </section>
+    <section class="card">
+      <h2>Удаление проекта</h2>
+      <p>Проект без сессий удаляется вместе с файлами, всеми версиями досье, назначениями и ходом подготовки. Проект с открытой или завершённой сессией удалить нельзя: стенограммы и разборы остаются.</p>
+      ${deleteControl({
+        id: `delete-case-${item.id}`,
+        title: "Удалить проект",
+        text: `Удалить проект «${item.title}»? Если по нему есть сессии, удаление не пройдёт.`,
+        action: casePath(item.id, "/delete"),
+        button: "Удалить проект",
+      })}
     </section>`,
     "projects",
   );
@@ -1853,6 +2031,26 @@ function knownDraftError(reason: string | null): string | undefined {
   return undefined;
 }
 
+function knownDeleteError(reason: string | null): string | undefined {
+  if (
+    reason === "missing" ||
+    reason === "forbidden" ||
+    reason === "referenced" ||
+    reason === "sessions" ||
+    reason === "current" ||
+    reason === "used" ||
+    reason === "open" ||
+    reason === "confirm"
+  ) {
+    return DELETE_ERROR[reason];
+  }
+  return undefined;
+}
+
+function knownDeleted(value: string | null): string | undefined {
+  return value !== null && Object.hasOwn(DELETED_NOTICE, value) ? DELETED_NOTICE[value] : undefined;
+}
+
 /** Страницу открывают только с этого компьютера, по адресу, который реально слушает сервер. */
 function allowsHost(host: string | string[] | undefined, port: number): boolean {
   if (typeof host !== "string") {
@@ -1895,7 +2093,7 @@ function decodeSegment(segment: string): string | undefined {
 
 function caseTarget(pathname: string): { id: string; action?: CaseAction } | undefined {
   const match = pathname.match(
-    /^\/cases\/([^/]+)(?:\/(draft|approve|session|file|portfolio|preparation|assignment))?$/,
+    /^\/cases\/([^/]+)(?:\/(draft|approve|session|file|portfolio|preparation|assignment|delete|file-delete|dossier-delete))?$/,
   );
   const id = match?.[1];
   if (!id) {
@@ -1910,7 +2108,10 @@ function caseTarget(pathname: string): { id: string; action?: CaseAction } | und
     action !== "file" &&
     action !== "portfolio" &&
     action !== "preparation" &&
-    action !== "assignment"
+    action !== "assignment" &&
+    action !== "delete" &&
+    action !== "file-delete" &&
+    action !== "dossier-delete"
   ) {
     return undefined;
   }
@@ -2019,12 +2220,22 @@ function showKeys(trainer: Trainer, response: ServerResponse, url: URL): void {
       trainer.proxyPreview(),
       knownKeyError(url.searchParams.get("error")),
       knownProxyError(url.searchParams.get("proxyError")),
+      knownDeleteError(url.searchParams.get("deleteError")),
+      knownDeleted(url.searchParams.get("deleted")),
     ),
   );
 }
 
 function showCases(trainer: Trainer, response: ServerResponse, url: URL): void {
-  sendHtml(response, renderCases(trainer, knownCaseError(url.searchParams.get("error"))));
+  sendHtml(
+    response,
+    renderCases(
+      trainer,
+      knownCaseError(url.searchParams.get("error")),
+      knownDeleteError(url.searchParams.get("deleteError")),
+      knownDeleted(url.searchParams.get("deleted")),
+    ),
+  );
 }
 
 function showSessions(trainer: Trainer, response: ServerResponse): void {
@@ -2062,6 +2273,8 @@ function showCase(
       knownFileError(url.searchParams.get("fileError")),
       knownAssignmentError(url.searchParams.get("assignmentError")),
       chosenLayer(url.searchParams.get("layer")),
+      knownDeleteError(url.searchParams.get("deleteError")),
+      knownDeleted(url.searchParams.get("deleted")),
     ),
   );
 }
@@ -2139,6 +2352,33 @@ function saveCaseForm(trainer: Trainer, response: ServerResponse, fields: URLSea
   redirect(response, saved.ok ? casePath(saved.caseRecord.id) : `/cases?error=${saved.reason}`);
 }
 
+/** Удаление проходит только с подтверждением: форма несёт confirm=1. */
+function confirmed(fields: URLSearchParams): boolean {
+  return fields.get("confirm") === "1";
+}
+
+function deleteCustomerForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  if (!confirmed(fields)) {
+    redirect(response, "/cases?deleteError=confirm");
+    return;
+  }
+  const deleted = trainer.deleteCustomer({ customerId: fields.get("customerId") ?? "" });
+  redirect(response, deleted.ok ? "/cases?deleted=customer" : `/cases?deleteError=${deleted.reason}`);
+}
+
+function deleteKeyForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  if (!confirmed(fields)) {
+    redirect(response, "/keys?deleteError=confirm");
+    return;
+  }
+  const deleted = trainer.deleteKey({ keyId: fields.get("keyId") ?? "" });
+  if (!deleted.ok) {
+    redirect(response, `/keys?deleteError=${deleted.reason}`);
+    return;
+  }
+  redirect(response, `/keys?deleted=${deleted.removed === "secret" ? "key-secret" : "key"}`);
+}
+
 function setPortfolioForm(
   trainer: Trainer,
   request: IncomingMessage,
@@ -2214,6 +2454,91 @@ function savePreparationForm(
     }
   }
   redirect(response, casePath(item.id));
+}
+
+function deleteCaseForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  if (!confirmed(fields)) {
+    redirect(response, `${casePath(item.id)}?deleteError=confirm`);
+    return;
+  }
+  const deleted = trainer.deleteCase({ caseId: item.id });
+  if (deleted.ok) {
+    redirect(response, "/cases?deleted=project");
+    return;
+  }
+  redirect(
+    response,
+    deleted.reason === "missing"
+      ? "/cases?deleteError=missing"
+      : `${casePath(item.id)}?deleteError=${deleted.reason}`,
+  );
+}
+
+function deleteFileForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  if (!confirmed(fields)) {
+    redirect(response, `${casePath(item.id)}?deleteError=confirm`);
+    return;
+  }
+  const fileId = fields.get("fileId") ?? "";
+  if (!trainer.listSourceFiles(item.id).some((file) => file.id === fileId)) {
+    redirect(response, `${casePath(item.id)}?deleteError=missing`);
+    return;
+  }
+  const deleted = trainer.deleteSourceFile({ fileId });
+  redirect(
+    response,
+    deleted.ok ? `${casePath(item.id)}?deleted=file` : `${casePath(item.id)}?deleteError=${deleted.reason}`,
+  );
+}
+
+function deleteDossierForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  if (!confirmed(fields)) {
+    redirect(response, `${casePath(item.id)}?deleteError=confirm`);
+    return;
+  }
+  const dossierId = fields.get("dossierId") ?? "";
+  if (!trainer.listDossiers(item.id).some((dossier) => dossier.id === dossierId)) {
+    redirect(response, `${casePath(item.id)}?deleteError=missing`);
+    return;
+  }
+  const deleted = trainer.deleteDossier({ dossierId });
+  redirect(
+    response,
+    deleted.ok ? `${casePath(item.id)}?deleted=dossier` : `${casePath(item.id)}?deleteError=${deleted.reason}`,
+  );
 }
 
 async function draftDossierForm(
@@ -2400,8 +2725,10 @@ type FormHandler = (trainer: Trainer, response: ServerResponse, fields: URLSearc
 const forms = new Map<string, FormHandler>([
   ["/proxy", saveProxyForm],
   ["/keys", saveKeyForm],
+  ["/keys/delete", deleteKeyForm],
   ["/profile", saveProfileForm],
   ["/customers", saveCustomerForm],
+  ["/customers/delete", deleteCustomerForm],
   ["/cases", saveCaseForm],
 ]);
 
@@ -2420,6 +2747,9 @@ const caseForms: Record<Exclude<CaseAction, "file">, ScopedFormHandler> = {
   draft: draftDossierForm,
   approve: approveDossierForm,
   session: openSessionForm,
+  delete: deleteCaseForm,
+  "file-delete": deleteFileForm,
+  "dossier-delete": deleteDossierForm,
 };
 
 const sessionForms: Record<SessionAction, ScopedFormHandler> = {
@@ -2435,7 +2765,12 @@ async function handlePost(
   pathname: string,
 ): Promise<void> {
   const target = caseTarget(pathname);
-  const limit = target?.action === "file" ? FILE_BODY_LIMIT : pathname === "/keys" ? KEY_BODY_LIMIT : TEXT_BODY_LIMIT;
+  const limit =
+    target?.action === "file"
+      ? FILE_BODY_LIMIT
+      : pathname === "/keys" || pathname === "/keys/delete"
+        ? KEY_BODY_LIMIT
+        : TEXT_BODY_LIMIT;
   let raw: Buffer;
   try {
     raw = await readRawBody(request, limit);
