@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { EMBEDDING_DIMENSION } from "../src/embeddings.ts";
 import { type ModelCall, type ModelPort } from "../src/model.ts";
-import { openTrainer, type SpeechEvent } from "../src/trainer.ts";
+import { type EmbeddingPort, openTrainer, type SpeechEvent } from "../src/trainer.ts";
 
 const directories: string[] = [];
 const opened: Array<ReturnType<typeof openTrainer>> = [];
@@ -30,8 +31,8 @@ function tempDirectory(): string {
   return directory;
 }
 
-function start(model?: ModelPort, directory = tempDirectory()) {
-  const trainer = openTrainer(directory, model);
+function start(model?: ModelPort, directory = tempDirectory(), embeddings?: EmbeddingPort) {
+  const trainer = openTrainer(directory, model, embeddings);
   opened.push(trainer);
   return trainer;
 }
@@ -183,7 +184,11 @@ test("владелец открывает сессию по своему про�
 
 test("отзыв не трогает открытую сессию и закрывает следующее открытие", async () => {
   const calls: ModelCall[] = [];
-  const trainer = start(recorded(calls));
+  const trainer = start(recorded(calls), tempDirectory(), {
+    async embed() {
+      return Array.from({ length: EMBEDDING_DIMENSION }, (_, index) => Number(index === 0));
+    },
+  });
   const prepared = prepare(trainer, "Внедрение склада", HELD_DOSSIER);
   assert.ok(
     trainer.addSourceFile({

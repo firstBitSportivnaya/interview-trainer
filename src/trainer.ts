@@ -395,6 +395,9 @@ const FRAGMENT_LIMIT = 4;
 /** Длиннее этого абзац режется, чтобы файл целиком не попал в ход. */
 const FRAGMENT_CHARS = 400;
 
+/** Предел текста стенограммы в одной части разбора, с подписями говорящих. */
+const REVIEW_PART_CHARS = 4 * 1024;
+
 /** Фрагмент уточняет вопрос. Фактом досье он не становится. */
 const FRAGMENT_RULE = "Фрагмент уточняет вопрос и не произносится как факт.";
 
@@ -1616,50 +1619,76 @@ function internalPrompt(input: {
   ].join("\n");
 }
 
-/** Текст файлов, с которыми открыта сессия. Пустой снимок так и называется. */
-function fileLayerLabel(layer: DossierLayerName): string {
-  if (layer === "material") {
-    return "материал проекта";
+/** Собирает части в порядке стенограммы. Слишком длинная реплика продолжается в следующей части. */
+function reviewTranscriptParts(history: readonly TranscriptLine[]): TranscriptLine[][] {
+  const parts: TranscriptLine[][] = [];
+  let part: TranscriptLine[] = [];
+  let length = 0;
+  for (const line of history) {
+    const prefixLength = line.speaker.length + 2;
+    const maxText = REVIEW_PART_CHARS - prefixLength;
+    for (let start = 0; start < line.text.length;) {
+      let end = Math.min(start + maxText, line.text.length);
+      if (end < line.text.length && /[\uD800-\uDBFF]/u.test(line.text[end - 1]!)) {
+        end -= 1;
+      }
+      const lineLength = prefixLength + end - start;
+      if (length && length + 1 + lineLength > REVIEW_PART_CHARS) {
+        parts.push(part);
+        part = [];
+        length = 0;
+      }
+      part.push({ ...line, text: line.text.slice(start, end) });
+      length += (length ? 1 : 0) + lineLength;
+      start = end;
+    }
   }
-  if (layer === "serviceLayer") {
-    return "служебный слой";
-  }
-  return "шпаргалка проекта";
+  parts.push(part);
+  return parts;
 }
 
-function heldFileText(files: readonly { name: string; layer: DossierLayerName; text: string }[]): string {
-  if (files.length === 0) {
-    return "нет";
-  }
-  return files
-    .map((file) => `${fileLayerLabel(file.layer)}, ${file.name}:\n${file.text}`)
-    .join("\n\n");
+type IndexedFragment = { layer: DossierLayerName; body: string; vector: number[] };
+
+function reviewFragmentText(fragments: readonly Pick<IndexedFragment, "layer" | "body">[]): string {
+  return fragments
+    .map(({ layer, body }) => `${layer === "material" ? "материал проекта" : "служебный слой"}:\n${body}`)
+    .join("\n\n") || "нет";
 }
 
 /**
  * Задание на разбор.
- * Досье и тексты файлов — те, с которыми открыта сессия.
- * Из хода сюда входят только открытые пробелы и их идентификаторы.
+ * Досье и фрагменты относятся к снимку сессии. Ход подготовки связывает части.
  * Числовой оценки разбор не ставит.
  */
 function reviewPrompt(input: {
   material: string;
   serviceLayer: string;
   crib: string;
-  files: readonly { name: string; layer: DossierLayerName; text: string }[];
+  fragments: readonly IndexedFragment[];
   history: readonly TranscriptLine[];
-  gaps: readonly { id: string; text: string }[];
+  preparation: readonly PreparationEntry[];
+  part?: { number: number; total: number };
 }): string {
-  const openGaps = input.gaps.length === 0 ? "нет" : input.gaps.map((gap) => `${gap.id}: ${gap.text}`).join("\n");
+  const gaps = input.preparation.filter((entry) => entry.kind === "gap");
+  const otherEntries = input.preparation.filter((entry) => entry.kind !== "gap");
+  const openGaps = gaps.map((gap) => `${gap.id}: ${gap.text}`).join("\n") || "нет";
   return [
     "Разбери законченную сессию.",
+    ...(input.part
+      ? [`Часть ${input.part.number} из ${input.part.total}. Разбери только приведённые реплики.`]
+      : []),
     "Числовой оценки не ставь.",
     "Отметь, где прозвучал служебный слой.",
     "Отметь, где речь разошлась с досье.",
-    "Отметь, где речь разошлась с текстом файла проекта.",
-    "Назови вопросы шпаргалки проекта, которые не прозвучали.",
+    "Отметь, где речь разошлась с найденным фрагментом файла проекта.",
+    input.part
+      ? "В тексте разбора отмечай только то, что видно по этой части стенограммы."
+      : "Назови вопросы шпаргалки проекта, которые не прозвучали.",
     "В конце, с новой строки, напиши маркер ХОД и следом один JSON-объект.",
     "Поля JSON: gaps, watch, divergence — массивы строк; covered — массив идентификаторов открытых пробелов; line — строка линии поведения без текста служебного слоя; proposals — массив объектов с полями layer и text.",
+    ...(input.part
+      ? ["Добавь в JSON массив unasked. Скопируй дословно вопросы шпаргалки, которые не прозвучали в этой части. Если таких вопросов нет, верни пустой массив."]
+      : []),
     "layer в proposals — только material или serviceLayer. text — дополнение этого слоя, не замена всего досье.",
     "В covered ставь идентификатор пробела, который в этой сессии прозвучал. Своя формулировка пробел не закрывает. Сигнал следить и расхождение сами не снимаются.",
     "Числовой оценки нет и в JSON.",
@@ -1667,6 +1696,9 @@ function reviewPrompt(input: {
     "Открытые пробелы:",
     openGaps,
     "",
+    ...(otherEntries.length
+      ? ["Другие открытые записи хода подготовки. Учитывай как контекст, не как факты досье:", preparationLog([], otherEntries), ""]
+      : []),
     "Досье, с которым открыта сессия:",
     "Материал проекта:",
     input.material,
@@ -1677,8 +1709,8 @@ function reviewPrompt(input: {
     "Шпаргалка проекта:",
     input.crib,
     "",
-    "Тексты файлов, с которыми открыта сессия:",
-    heldFileText(input.files),
+    "Найденные фрагменты файлов сессии:",
+    reviewFragmentText(input.fragments),
     "",
     "Стенограмма:",
     historyText(input.history),
@@ -1726,7 +1758,7 @@ function proposalList(value: unknown): ReviewFacts["proposals"] | undefined {
 }
 
 /** Читает JSON после маркера. Обрывок и чужие поля фактами разбора не становятся. */
-function parseFactsJson(raw: string): ReviewFacts | undefined {
+function parseReviewBlock(raw: string): { facts: ReviewFacts; unasked?: string[] } | undefined {
   const source = raw.replace(/^```(?:json)?\s*/, "").replace(/```$/, "").trim();
   let parsed: unknown;
   try {
@@ -1747,12 +1779,8 @@ function parseFactsJson(raw: string): ReviewFacts | undefined {
     return undefined;
   }
   return {
-    gaps,
-    covered,
-    watch,
-    divergence,
-    line: record.line.trim(),
-    proposals,
+    facts: { gaps, covered, watch, divergence, line: record.line.trim(), proposals },
+    unasked: stringList(record.unasked),
   };
 }
 
@@ -1763,11 +1791,13 @@ function markerLine(line: string): boolean {
   return /^\s*(?:\*\*)?ХОД(?:\*\*)?:?\s*$/.test(line);
 }
 
+type ReviewPart = { prose: string; facts?: ReviewFacts; unasked?: string[] };
+
 /**
  * Отделяет текст разбора от блока хода.
  * Нет маркера или JSON не читается — остаётся весь ответ, ход из него не пишется.
  */
-function splitReview(text: string): { prose: string; facts?: ReviewFacts } {
+function splitReview(text: string): ReviewPart {
   const lines = text.split("\n");
   let at = -1;
   for (let index = lines.length - 1; index >= 0; index -= 1) {
@@ -1779,11 +1809,46 @@ function splitReview(text: string): { prose: string; facts?: ReviewFacts } {
   if (at < 0) {
     return { prose: text.trim() };
   }
-  const facts = parseFactsJson(lines.slice(at + 1).join("\n"));
-  if (!facts) {
+  const block = parseReviewBlock(lines.slice(at + 1).join("\n"));
+  if (!block) {
     return { prose: text.trim() };
   }
-  return { prose: lines.slice(0, at).join("\n").trim(), facts };
+  return { prose: lines.slice(0, at).join("\n").trim(), ...block };
+}
+
+function mergeReviewParts(parts: readonly ReviewPart[]): Pick<ReviewPart, "prose" | "facts"> {
+  if (parts.length === 1) {
+    return parts[0]!;
+  }
+  const prose = parts.map((part) => part.prose);
+  const unasked = [...new Set(parts[0]?.unasked)].filter((question) =>
+    parts.every((part) => part.unasked?.includes(question)),
+  );
+  if (unasked.length) {
+    prose.push(["Не прозвучали вопросы шпаргалки проекта:", ...unasked.map((question) => `- ${question}`)].join("\n"));
+  }
+
+  const blocks = parts.flatMap((part) => part.facts ? [part.facts] : []);
+  if (blocks.length === 0) {
+    return { prose: prose.join("\n\n") };
+  }
+  const proposals = new Map<string, ReviewFacts["proposals"][number]>();
+  for (const block of blocks) {
+    for (const proposal of block.proposals) {
+      proposals.set(`${proposal.layer}:${proposal.text}`, proposal);
+    }
+  }
+  return {
+    prose: prose.join("\n\n"),
+    facts: {
+      gaps: [...new Set(blocks.flatMap((block) => block.gaps))],
+      covered: [...new Set(blocks.flatMap((block) => block.covered))],
+      watch: [...new Set(blocks.flatMap((block) => block.watch))],
+      divergence: [...new Set(blocks.flatMap((block) => block.divergence))],
+      line: [...new Set(blocks.map((block) => block.line).filter(Boolean))].join("\n"),
+      proposals: [...proposals.values()],
+    },
+  };
 }
 
 /** Режет текст на предложения. Короткий обрывок из линии не вырезается. */
@@ -2432,7 +2497,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       return undefined;
     }
     const raw = textColumn(row, "review_facts");
-    const facts = raw ? parseFactsJson(raw) : undefined;
+    const facts = raw ? parseReviewBlock(raw)?.facts : undefined;
     return facts ? { text, facts } : { text };
   }
 
@@ -2976,7 +3041,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     }
   }
 
-  function loadFragmentRows(sessionId: string): { layer: DossierLayerName; body: string; vector: number[] }[] {
+  function loadFragmentRows(sessionId: string): IndexedFragment[] {
     if (!embeddings) {
       return [];
     }
@@ -2985,7 +3050,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         "SELECT layer, body, vector FROM session_fragments WHERE session_id = ? AND model_name = ? ORDER BY rowid",
       )
       .all(sessionId, embeddingModelName(embeddings)) as Row[];
-    const fragments: { layer: DossierLayerName; body: string; vector: number[] }[] = [];
+    const fragments: IndexedFragment[] = [];
     for (const row of rows) {
       const layer = textColumn(row, "layer");
       const vector = readStoredVector(textColumn(row, "vector"));
@@ -3018,6 +3083,45 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     return edges;
   }
 
+  async function fragmentQuery(text: string): Promise<number[] | undefined> {
+    if (!embeddings) {
+      return undefined;
+    }
+    try {
+      const raw = await embeddings.embed(text, "query");
+      return Array.isArray(raw) ? unitVector(raw) : undefined;
+    } catch {
+      // Ошибка локальной модели оставляет поиск без результата.
+      return undefined;
+    }
+  }
+
+  /** Разбор видит найденные фрагменты обоих слоёв, включая расхождения с досье. */
+  async function fragmentsForReview(
+    history: readonly TranscriptLine[],
+    fragments: readonly IndexedFragment[],
+  ): Promise<IndexedFragment[]> {
+    if (!history.length || !fragments.length) {
+      return [];
+    }
+    const queries: number[][] = [];
+    for (const text of packFragment(historyText(history))) {
+      const query = await fragmentQuery(text);
+      if (query) {
+        queries.push(query);
+      }
+    }
+    return fragments
+      .map((fragment) => ({
+        fragment,
+        score: Math.max(0, ...queries.map((query) => cosine(query, fragment.vector))),
+      }))
+      .filter(({ score }) => score > 0)
+      .sort((left, right) => right.score - left.score)
+      .slice(0, FRAGMENT_LIMIT)
+      .map(({ fragment }) => fragment);
+  }
+
   /**
    * Близкие фрагменты снимка сессии.
    * Запрос — текст этого хода. Чужой проект в снимок не входит. Закрытый стороне слой из выдачи выпадает.
@@ -3034,14 +3138,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       return EMPTY_TURN_FRAGMENTS;
     }
     await ensureFragmentIndex(session.id);
-    let rawQuery: readonly number[];
-    try {
-      rawQuery = await embeddings.embed(task, "query");
-    } catch {
-      // Неполная модель не обрывает ход: вопрос идёт без фрагмента.
-      return EMPTY_TURN_FRAGMENTS;
-    }
-    const query = Array.isArray(rawQuery) ? unitVector(rawQuery) : undefined;
+    const query = await fragmentQuery(task);
     if (!query) {
       return EMPTY_TURN_FRAGMENTS;
     }
@@ -3899,49 +3996,45 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       }
       finishing.add(session.id);
       try {
-        const spoken = { text: "", failed: false };
-        let failure: "timeout" | "model" | "missing" | "secret" | undefined;
-        let detail: ModelFailureDetail | undefined;
-        for await (const event of streamKey(
-          session,
-          [
-            {
-              role: "user",
-              text: reviewPrompt({
-                material: dossier.material,
-                serviceLayer: dossier.serviceLayer,
-                crib: dossier.crib,
-                files: loadHeldFiles(session.id),
-                history: readTranscriptRows(session.id),
-                gaps: loadPreparationEntries(session.caseId, session.role, session.executorId)
-                  .filter((entry) => entry.kind === "gap" && entry.status === "open")
-                  .map((entry) => ({ id: entry.id, text: entry.text })),
-              }),
-            },
-          ],
-          spoken,
-          undefined,
-          REVIEW_TOKENS,
-        )) {
-          if (event.kind === "failure") {
-            failure = event.reason;
-            detail = event.detail;
+        const histories = reviewTranscriptParts(readTranscriptRows(session.id));
+        const preparation = loadPreparationEntries(session.caseId, session.role, session.executorId)
+          .filter((entry) => entry.status === "open");
+        if (histories.some((history) => history.length)) {
+          await ensureFragmentIndex(session.id);
+        }
+        const fragments = loadFragmentRows(session.id);
+        const parts: ReviewPart[] = [];
+        for (const [index, history] of histories.entries()) {
+          const prompt = reviewPrompt({
+            material: dossier.material,
+            serviceLayer: dossier.serviceLayer,
+            crib: dossier.crib,
+            fragments: await fragmentsForReview(history, fragments),
+            history,
+            preparation,
+            part: histories.length > 1 ? { number: index + 1, total: histories.length } : undefined,
+          });
+          const spoken = { text: "", failed: false };
+          for await (const event of streamKey(
+            session,
+            [{ role: "user", text: prompt }],
+            spoken,
+            undefined,
+            REVIEW_TOKENS,
+          )) {
+            if (event.kind === "failure") {
+              return event.reason === "model" && event.detail
+                ? { ok: false, reason: "model", detail: event.detail }
+                : { ok: false, reason: event.reason };
+            }
           }
+          const part = splitReview(spoken.text.trim());
+          if (spoken.failed || !part.prose) {
+            return { ok: false, reason: "model", detail: "empty" };
+          }
+          parts.push(part);
         }
-        if (failure === "model") {
-          return detail ? { ok: false, reason: "model", detail } : { ok: false, reason: "model" };
-        }
-        if (failure) {
-          return { ok: false, reason: failure };
-        }
-        const text = spoken.text.trim();
-        if (spoken.failed || !text) {
-          return { ok: false, reason: "model", detail: "empty" };
-        }
-        const split = splitReview(text);
-        if (!split.prose) {
-          return { ok: false, reason: "model", detail: "empty" };
-        }
+        const reviewResult = mergeReviewParts(parts);
         const current = loadSession(session.id);
         if (!current || current.status !== "open") {
           return { ok: false, reason: "finished" };
@@ -3956,9 +4049,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
               .prepare(
                 "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
               )
-              .run(split.prose, split.facts ? JSON.stringify(split.facts) : "", session.id);
-            if (split.facts) {
-              applyReviewFacts(stillOpen, split.facts);
+              .run(reviewResult.prose, reviewResult.facts ? JSON.stringify(reviewResult.facts) : "", session.id);
+            if (reviewResult.facts) {
+              applyReviewFacts(stillOpen, reviewResult.facts);
             }
           });
         } catch (error) {
