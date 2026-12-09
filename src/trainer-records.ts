@@ -16,6 +16,7 @@ import {
   type ReviewRecord,
   type SessionRecord,
   type SessionStatus,
+  type Side,
   type SourceFileRecord,
   type SourcePlace,
   type TranscriptKind,
@@ -34,7 +35,8 @@ import {
   textColumn,
 } from "./trainer-store.ts";
 
-export const SESSION_COLUMNS = "id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at";
+export const SESSION_COLUMNS =
+  "id, kind, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at, configuration, knowledge_area, must_ask";
 
 /** Время записи. Не раньше предыдущей записи: часы машины могут идти назад. */
 export function recordTime(previous = ""): string {
@@ -106,17 +108,54 @@ function isSessionStatus(value: string): value is SessionStatus {
   return value === "open" || value === "finished";
 }
 
+/** Текстовая колонка, которой прежняя форма не знала. NULL читается пустой строкой. */
+function textOrEmpty(row: Row, column: string): string {
+  const value = row[column];
+  if (value === undefined || value === null) {
+    return "";
+  }
+  if (typeof value !== "string") {
+    throw new Error("Запись хранилища повреждена");
+  }
+  return value;
+}
+
+/** Вопросы сессии по роли. Пустая колонка — вопросов нет. */
+function mustAskQuestions(raw: string): string[] {
+  if (raw === "") {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    throw new Error("Запись хранилища повреждена");
+  }
+  if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string")) {
+    throw new Error("Запись хранилища повреждена");
+  }
+  return [...parsed];
+}
+
 export function readSessionRecord(row: Row): SessionRecord {
   const role = textColumn(row, "role");
-  const side = textColumn(row, "side");
+  const kind = textOrEmpty(row, "kind") || "project";
+  const sideText = textOrEmpty(row, "side");
+  const side: Side | "" = isSide(sideText) ? sideText : "";
   const status = textColumn(row, "status");
-  if (!isPerformerRole(role) || !isSide(side) || !isSessionStatus(status)) {
+  if (
+    !isPerformerRole(role) ||
+    (kind !== "project" && kind !== "role") ||
+    !isSessionStatus(status) ||
+    (kind === "project" && side === "")
+  ) {
     throw new Error("Запись хранилища повреждена");
   }
   return {
     id: textColumn(row, "id"),
-    caseId: textColumn(row, "case_id"),
-    dossierId: textColumn(row, "dossier_id"),
+    kind,
+    caseId: textOrEmpty(row, "case_id"),
+    dossierId: textOrEmpty(row, "dossier_id"),
     side,
     character: textColumn(row, "character_name"),
     role,
@@ -124,6 +163,9 @@ export function readSessionRecord(row: Row): SessionRecord {
     keyId: textColumn(row, "key_id"),
     status,
     createdAt: textColumn(row, "created_at"),
+    configuration: textOrEmpty(row, "configuration"),
+    knowledgeArea: textOrEmpty(row, "knowledge_area"),
+    mustAsk: mustAskQuestions(textOrEmpty(row, "must_ask")),
   };
 }
 
