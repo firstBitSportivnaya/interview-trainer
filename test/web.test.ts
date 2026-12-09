@@ -1183,8 +1183,9 @@ test("веб заканчивает сессию, открывает разбо�
         text.includes("Склад принимает паллеты.") &&
         text.includes("Склад закрыт") &&
         text.includes("Спросить про сроки.") &&
-        text.includes("ФАЙЛ-ВЕС-ПАЛЛЕТЫ") &&
-        text.includes("ФАЙЛ-ШПАРГАЛКИ") &&
+        text.includes("Найденные фрагменты файлов сессии:\nнет\n") &&
+        !text.includes("ФАЙЛ-ВЕС-ПАЛЛЕТЫ") &&
+        !text.includes("ФАЙЛ-ШПАРГАЛКИ") &&
         !text.includes("ПОЗДНИЙ-ФАЙЛ") &&
         !text.includes("ПОЗДНЯЯ-ШПАРГАЛКА");
       yield ready ? REVIEW : "разбор неполный";

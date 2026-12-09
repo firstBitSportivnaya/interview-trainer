@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
+import { EMBEDDING_DIMENSION } from "../src/embeddings.ts";
 import { type ModelCall, ModelFailure, type ModelPort } from "../src/model.ts";
-import { openTrainer, type SpeechEvent } from "../src/trainer.ts";
+import { type EmbeddingPort, openTrainer, type SpeechEvent } from "../src/trainer.ts";
 
 const directories: string[] = [];
 const opened: Array<ReturnType<typeof openTrainer>> = [];
@@ -34,11 +35,22 @@ function tempDirectory(): string {
   return directory;
 }
 
-function start(model?: ModelPort, directory = tempDirectory()) {
-  const trainer = openTrainer(directory, model);
+function start(model?: ModelPort, directory = tempDirectory(), embeddings?: EmbeddingPort) {
+  const trainer = openTrainer(directory, model, embeddings);
   opened.push(trainer);
   return trainer;
 }
+
+function vectorAt(position: number): number[] {
+  return Array.from({ length: EMBEDDING_DIMENSION }, (_, index) => Number(index === position));
+}
+
+const reviewEmbeddings: EmbeddingPort = {
+  async embed(text, role) {
+    const match = role === "query" ? text.includes("маржа двенадцать") : text.includes("ФАЙЛ-ВЕС-ПАЛЛЕТЫ");
+    return vectorAt(match ? 0 : role === "query" ? 2 : 1);
+  },
+};
 
 async function take(events: AsyncIterable<SpeechEvent>): Promise<SpeechEvent[]> {
   const list: SpeechEvent[] = [];
@@ -72,7 +84,8 @@ function recorded(calls: ModelCall[]): ModelPort {
         text.includes("Склад закрыт") &&
         text.includes("Спросить про сроки.") &&
         text.includes("ФАЙЛ-ВЕС-ПАЛЛЕТЫ") &&
-        text.includes("ФАЙЛ-ШПАРГАЛКИ") &&
+        !text.includes("ФАЙЛ-ШПАРГАЛКИ") &&
+        !text.includes("НЕСВЯЗАННЫЙ-АБЗАЦ") &&
         !text.includes("ПОЗДНИЙ-ФАЙЛ") &&
         !text.includes("ПОЗДНЯЯ-ШПАРГАЛКА") &&
         !text.includes("НОВОЕ-ДОСЬЕ") &&
@@ -109,7 +122,7 @@ function prepare(trainer: ReturnType<typeof openTrainer>) {
       caseId: savedCase.caseRecord.id,
       name: "протокол.xlsx",
       layer: "material",
-      extractedText: "ФАЙЛ-ВЕС-ПАЛЛЕТЫ",
+      extractedText: "ФАЙЛ-ВЕС-ПАЛЛЕТЫ\n\nНЕСВЯЗАННЫЙ-АБЗАЦ",
     }).ok,
   );
   assert.ok(
@@ -133,7 +146,7 @@ function prepare(trainer: ReturnType<typeof openTrainer>) {
 test("разбор идёт ключом сессии и не пишет ход подготовки", async () => {
   const calls: ModelCall[] = [];
   const directory = tempDirectory();
-  const trainer = start(recorded(calls), directory);
+  const trainer = start(recorded(calls), directory, reviewEmbeddings);
   const prepared = prepare(trainer);
   assert.ok(
     trainer.writePreparation({
@@ -422,7 +435,7 @@ test("прежняя таблица сессий принимает законч
   database.close();
 
   const calls: ModelCall[] = [];
-  const trainer = start(recorded(calls), directory);
+  const trainer = start(recorded(calls), directory, reviewEmbeddings);
   const prepared = prepare(trainer);
   const openedSession = trainer.openSession({
     caseId: prepared.caseId,
@@ -439,4 +452,182 @@ test("прежняя таблица сессий принимает законч
   const finished = await trainer.finishSession(openedSession.session.id);
   assert.ok(finished.ok);
   assert.equal(finished.review.text, REVIEW);
+});
+
+test("части идут по порядку, получают свои реплики и сохраняют один разбор", async () => {
+  const firstLine = "НАЧАЛО-ПЕРВОЙ " + "а".repeat(2800);
+  const secondLine = "НАЧАЛО-ВТОРОЙ " + "б".repeat(2800);
+  const firstFragment = "ФРАГМЕНТ-ПРИЁМКИ";
+  const secondFragment = "ФРАГМЕНТ-ОТГРУЗКИ";
+  const coveredQuestion = "Спросить о сроках.";
+  const missedQuestion = "Спросить о приёмке.";
+  const gap = "Уточнить сроки.";
+  const initialFacts = {
+    gaps: [gap], covered: [], watch: ["Исходный сигнал."], divergence: [], line: "", proposals: [],
+  };
+  const reviewCalls: string[] = [];
+  let seeded = false;
+  let failure = true;
+  const proposal = { layer: "material", text: "Принимают коробки." };
+  const trainer = start({
+    async *complete(call) {
+      const text = call.messages[0]?.text ?? "";
+      if (!text.startsWith("Разбери законченную сессию")) {
+        yield "Принято.";
+        return;
+      }
+      if (!seeded) {
+        yield `Первый разбор.\nХОД\n${JSON.stringify(initialFacts)}`;
+        return;
+      }
+      reviewCalls.push(text);
+      const firstPart = text.includes("Часть 1 из 2.");
+      if (!firstPart && failure) {
+        yield "Оборванный текст.";
+        throw new ModelFailure("model", "proxy");
+      }
+      const facts = {
+        gaps: firstPart ? ["Новый пробел."] : [],
+        covered: firstPart ? [] : [gapId],
+        watch: ["Повторяющийся сигнал."],
+        divergence: firstPart ? ["Первое расхождение."] : ["Второе расхождение."],
+        line: firstPart ? "Уточнять порядок." : "Уточнять срок.",
+        proposals: [proposal],
+        unasked: firstPart ? [coveredQuestion, missedQuestion] : [missedQuestion],
+      };
+      yield `${firstPart ? "Разбор первой части." : "Разбор второй части."}\nХОД\n${JSON.stringify(facts)}`;
+    },
+  }, tempDirectory(), {
+    async embed(text, role) {
+      const first = role === "query" ? text.includes("НАЧАЛО-ПЕРВОЙ") : text.includes(firstFragment);
+      const second = role === "query" ? text.includes("НАЧАЛО-ВТОРОЙ") : text.includes(secondFragment);
+      return vectorAt(first ? 0 : second ? 1 : role === "query" ? 2 : 3);
+    },
+  });
+  const prepared = prepare(trainer);
+  assert.ok(trainer.addSourceFile({
+    caseId: prepared.caseId,
+    name: "приёмка.txt",
+    layer: "material",
+    extractedText: firstFragment + "\n\nНЕСВЯЗАННОЕ",
+  }).ok);
+  assert.ok(trainer.addSourceFile({
+    caseId: prepared.caseId,
+    name: "отгрузка.txt",
+    layer: "serviceLayer",
+    extractedText: secondFragment,
+  }).ok);
+  const approved = trainer.approveDossier({
+    caseId: prepared.caseId,
+    material: "Материал снимка.",
+    serviceLayer: "Служебный слой снимка.",
+    crib: `${coveredQuestion}\n${missedQuestion}`,
+  });
+  assert.ok(approved.ok);
+  const input = {
+    ...prepared,
+    dossierId: approved.dossier.id,
+    side: "заказчик" as const,
+    character: "Анна",
+    role: "аналитик" as const,
+    executorId: "владелец",
+  };
+  const previous = trainer.openSession(input);
+  assert.ok(previous.ok);
+  assert.ok((await trainer.finishSession(previous.session.id)).ok);
+  seeded = true;
+  const before = trainer.readPreparationEntries(input.caseId, input.role, input.executorId);
+  const gapId = before.find((entry) => entry.kind === "gap")?.id;
+  assert.ok(gapId);
+
+  const opened = trainer.openSession(input);
+  assert.ok(opened.ok);
+  const sessionId = opened.session.id;
+  await take(trainer.reply(sessionId, firstLine));
+  await take(trainer.reply(sessionId, secondLine));
+  const transcript = trainer.readTranscript(sessionId);
+  const failed = await trainer.finishSession(sessionId);
+  assert.deepEqual(failed, { ok: false, reason: "model", detail: "proxy" });
+  assert.equal(reviewCalls.length, 2);
+  assert.equal(trainer.readSession(sessionId)?.status, "open");
+  assert.equal(trainer.readReview(sessionId), undefined);
+  assert.deepEqual(trainer.readTranscript(sessionId), transcript);
+  assert.deepEqual(trainer.readPreparationEntries(input.caseId, input.role, input.executorId), before);
+
+  failure = false;
+  const result = await trainer.finishSession(sessionId);
+  assert.ok(result.ok);
+  assert.equal(reviewCalls.length, 4);
+  assert.deepEqual(reviewCalls.slice(2), reviewCalls.slice(0, 2));
+  for (const prompt of reviewCalls.slice(2)) {
+    assert.ok(prompt.includes("Материал снимка."));
+    assert.ok(prompt.includes("Служебный слой снимка."));
+    assert.ok(prompt.includes(`${gapId}: ${gap}`));
+    assert.ok(prompt.includes("Исходный сигнал."));
+    assert.ok(!prompt.includes("НЕСВЯЗАННОЕ"));
+    assert.ok(!prompt.includes("Новый пробел."));
+  }
+  assert.ok(reviewCalls[2]?.includes(firstLine));
+  assert.ok(!reviewCalls[2]?.includes(secondLine));
+  assert.ok(reviewCalls[3]?.includes(secondLine));
+  assert.ok(!reviewCalls[3]?.includes(firstLine));
+  assert.ok(reviewCalls[2]?.includes(firstFragment));
+  assert.ok(!reviewCalls[2]?.includes(secondFragment));
+  assert.ok(reviewCalls[3]?.includes(secondFragment));
+  assert.ok(!reviewCalls[3]?.includes(firstFragment));
+  assert.equal(result.review.text, [
+    "Разбор первой части.",
+    "Разбор второй части.",
+    `Не прозвучали вопросы шпаргалки проекта:\n- ${missedQuestion}`,
+  ].join("\n\n"));
+  assert.deepEqual(result.review.facts, {
+    gaps: ["Новый пробел."],
+    covered: [gapId],
+    watch: ["Повторяющийся сигнал."],
+    divergence: ["Первое расхождение.", "Второе расхождение."],
+    line: "Уточнять порядок.\nУточнять срок.",
+    proposals: [proposal],
+  });
+  assert.deepEqual(trainer.readReview(sessionId), result.review);
+  assert.equal(trainer.readSession(sessionId)?.status, "finished");
+  assert.deepEqual(trainer.readTranscript(sessionId), transcript);
+  const after = trainer.readPreparationEntries(input.caseId, input.role, input.executorId);
+  assert.equal(after.find((entry) => entry.id === gapId)?.status, "closed");
+  assert.equal(after.filter((entry) => entry.kind === "proposal" && entry.text === proposal.text).length, 1);
+  assert.equal(trainer.readApprovedDossier(input.caseId)?.material, "Материал снимка.");
+});
+
+test("одна длинная реплика проходит по частям без потери текста", async () => {
+  const segments: string[] = [];
+  const trainer = start({
+    async *complete(call) {
+      const text = call.messages[0]?.text ?? "";
+      if (!text.startsWith("Разбери законченную сессию")) {
+        yield "Короткий ответ.";
+        return;
+      }
+      const history = text.split("\nСтенограмма:\n")[1] ?? "";
+      assert.ok(history.length <= 4096);
+      const line = history.match(/^исполнитель: ([^\n]+)/mu)?.[1];
+      if (line) {
+        assert.doesNotMatch(line, /[\uD800-\uDFFF]/u);
+        segments.push(line);
+      }
+      yield "Часть разобрана.";
+    },
+  });
+  const prepared = prepare(trainer);
+  const opened = trainer.openSession({
+    ...prepared,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+  });
+  assert.ok(opened.ok);
+  const line = "🚪".repeat(3500);
+  await take(trainer.reply(opened.session.id, line));
+  assert.ok((await trainer.finishSession(opened.session.id)).ok);
+  assert.equal(segments.length, 2);
+  assert.equal(segments.join(""), line);
 });
