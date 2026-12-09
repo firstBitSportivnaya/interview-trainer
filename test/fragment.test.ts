@@ -282,7 +282,15 @@ test("внутренняя команда получает фрагмент ма
   assert.ok(openedSession.ok);
   await take(trainer.openingQuestion(openedSession.session.id));
 
-  const prompt = calls[0]?.messages[0]?.text ?? "";
+  const opening = calls[0]?.messages[0]?.text ?? "";
+  assert.ok(opening.includes(PALLET));
+  assert.ok(!opening.includes(SERVICE_FRAGMENT));
+  assert.ok(!opening.includes(DOSSIER_SERVICE));
+  assert.ok(!opening.includes(CRIB_FILE));
+  assert.ok(!opening.includes(DOSSIER_CRIB));
+
+  await take(trainer.reply(openedSession.session.id, "Как проходит приёмка?"));
+  const prompt = calls[1]?.messages[0]?.text ?? "";
   assert.equal(prompt.includes(PALLET), true);
   assert.equal(prompt.includes(SERVICE_FRAGMENT), true);
   assert.equal(prompt.includes(WITHHOLD), true);

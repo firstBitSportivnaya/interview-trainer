@@ -1523,11 +1523,12 @@ function readStoredVector(raw: string): number[] | undefined {
  * Фрагмент файла уточняет вопрос и не произносится как факт.
  * Профиль входит только при стоящей отметке и не произносится.
  */
-function customerPrompt(input: {
+function materialPrompt(input: {
   character: string;
+  side: Side;
   role: string;
   material: string;
-  notes: readonly string[];
+  notes?: readonly string[];
   history: readonly TranscriptLine[];
   fragments: readonly string[];
   numbersDisputed: boolean;
@@ -1536,18 +1537,22 @@ function customerPrompt(input: {
   task: string;
 }): string {
   const lines = [
-    `Ты — персонаж «${input.character}», сторона «заказчик».`,
+    `Ты — персонаж «${input.character}», сторона «${input.side}».`,
     `Исполнитель в роли «${input.role}».`,
     "Факты бери только из материала проекта.",
     `Если факта в материале проекта нет, скажи дословно: ${ABSENT_FACT}`,
     "Шпаргалку проекта не произноси. Служебный слой не читай и не упоминай.",
     FORK_RULE,
-    "Линия поведения — не факты. Фактов из неё не произноси.",
-    "",
-    "Линия поведения:",
-    input.notes.length === 0 ? "нет" : input.notes.join("\n"),
-    "",
   ];
+  if (input.notes) {
+    lines.push(
+      "Линия поведения — не факты. Фактов из неё не произноси.",
+      "",
+      "Линия поведения:",
+      input.notes.length === 0 ? "нет" : input.notes.join("\n"),
+      "",
+    );
+  }
   if (input.profile) {
     lines.push(
       "Профиль не входит в материал проекта. Вопрос про опыт не заменяй фразой об отсутствии факта.",
@@ -3020,7 +3025,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
    * Два разных числа при молчании досье остаются оба.
    * Связь таблицы входит туда же и без числа ячейки. Связь, которой досье противоречит, не входит.
    */
-  async function fragmentsForTurn(session: SessionRecord, task: string): Promise<TurnFragments> {
+  async function fragmentsForTurn(
+    session: SessionRecord,
+    task: string,
+    visibleTo = session.side,
+  ): Promise<TurnFragments> {
     if (!embeddings) {
       return EMPTY_TURN_FRAGMENTS;
     }
@@ -3045,7 +3054,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     const visible: OpenFragment[] = [];
     for (const item of loadFragmentRows(session.id)
       .map((fragment, index) => ({ fragment, index, score: cosine(query, fragment.vector) }))
-      .filter((item) => layerOpenToSide(session.side, item.fragment.layer))
+      .filter((item) => layerOpenToSide(visibleTo, item.fragment.layer))
       .sort((left, right) => right.score - left.score || left.index - right.index)) {
       const layer = item.fragment.layer;
       if (layer !== "material" && layer !== "serviceLayer") {
@@ -3063,7 +3072,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     const edges: string[] = [];
     for (const item of loadEdgeRows(session.id)
       .map((edge, index) => ({ edge, index, score: cosine(query, edge.vector) }))
-      .filter((item) => layerOpenToSide(session.side, item.edge.layer))
+      .filter((item) => layerOpenToSide(visibleTo, item.edge.layer))
       .sort((left, right) => right.score - left.score || left.index - right.index)) {
       const layer = item.edge.layer;
       if (layer !== "material" && layer !== "serviceLayer") {
@@ -3171,8 +3180,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     const behavior = preparedLine ?? "";
     return {
       ok: true,
-      text: customerPrompt({
+      text: materialPrompt({
         character: session.character,
+        side: session.side,
         role: session.role,
         material: dossier.material,
         notes: behavior ? [behavior] : [],
@@ -3987,34 +3997,31 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       }
       openingReservations.add(session.id);
       try {
-        const taskText = openingTask(
-          session.role,
-          session.side === "заказчик" && portfolioMarked(session.caseId),
-        );
-        const turn = await fragmentsForTurn(session, taskText);
-        let task = characterTask(session, taskText, turn);
-        if (task.ok && task.customerLine) {
-          if (signal?.aborted) {
-            return;
-          }
-          const line = await assembleCustomerLine(
-            session,
-            task.customerLine.material,
-            task.customerLine.draft,
-            task.customerLine.secrets,
-            signal,
-          );
-          if (signal?.aborted) {
-            return;
-          }
-          task = characterTask(session, taskText, turn, line);
-        }
-        if (!task.ok) {
+        const dossier = loadDossier(session.dossierId);
+        if (!dossier) {
           yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
           return;
         }
+        const askExperience = session.side === "заказчик" && portfolioMarked(session.caseId);
+        const task = openingTask(session.role, askExperience);
+        const turn = await fragmentsForTurn(session, task, "заказчик");
+        if (signal?.aborted) {
+          return;
+        }
+        const prompt = materialPrompt({
+          character: session.character,
+          side: session.side,
+          role: session.role,
+          material: dossier.material,
+          history: [],
+          fragments: turn.bodies,
+          numbersDisputed: turn.numbersDisputed,
+          edges: turn.edges,
+          profile: askExperience ? loadProfile(session.executorId) : undefined,
+          task,
+        });
         const spoken = { text: "", failed: false };
-        yield* streamKey(session, [{ role: "user", text: task.text }], spoken, signal);
+        yield* streamKey(session, [{ role: "user", text: prompt }], spoken, signal);
         if (!spoken.failed && spoken.text && !signal?.aborted) {
           recordWhileOpen(session.id, [{ speaker: "персонаж", kind: "вопрос", text: spoken.text }]);
         }

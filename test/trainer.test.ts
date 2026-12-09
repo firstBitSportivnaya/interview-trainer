@@ -2135,7 +2135,7 @@ test("линия персонажа заказчика собирается вы
     keyId,
   });
   assert.ok(customer.ok);
-  await take(trainer.openingQuestion(customer.session.id));
+  await take(trainer.reply(customer.session.id, "Какой срок внедрения?"));
 
   const lineCall = calls.find((call) => call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK));
   assert.ok(lineCall);
@@ -2163,7 +2163,7 @@ test("линия персонажа заказчика собирается вы
     keyId,
   });
   assert.ok(internal.ok);
-  await take(trainer.openingQuestion(internal.session.id));
+  await take(trainer.reply(internal.session.id, "Какой срок внедрения?"));
   const internalPrompt = calls.at(-1)?.messages[0]?.text ?? "";
   assert.equal(internalPrompt.includes("Служебный слой:"), true);
   assert.equal(internalPrompt.includes(secret), true);
@@ -2201,7 +2201,7 @@ test("пустой ответ сборки линии не возвращает 
   );
   const customer = openAnalyst(trainer, prepared);
   assert.ok(customer.ok);
-  await take(trainer.openingQuestion(customer.session.id));
+  await take(trainer.reply(customer.session.id, "Какой срок внедрения?"));
   const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
   assert.equal(prompt.includes("Линия поведения:\nнет"), true);
   assert.equal(prompt.includes("Давить на срок."), false);
@@ -2238,7 +2238,7 @@ test("сбой сборки линии не возвращает чернови�
   );
   const customer = openAnalyst(trainer, prepared);
   assert.ok(customer.ok);
-  await take(trainer.openingQuestion(customer.session.id));
+  await take(trainer.reply(customer.session.id, "Какой срок внедрения?"));
   const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
   assert.equal(prompt.includes("Линия поведения:\nнет"), true);
   assert.equal(prompt.includes("Давить на срок."), false);
@@ -2276,7 +2276,7 @@ test("кэш линии вырезает служебный текст ново�
   );
   const first = openAnalyst(trainer, prepared);
   assert.ok(first.ok);
-  await take(trainer.openingQuestion(first.session.id));
+  await take(trainer.reply(first.session.id, "Какой срок внедрения?"));
   assert.equal((await trainer.finishSession(first.session.id)).ok, true);
 
   const again = trainer.approveDossier({
@@ -2296,7 +2296,7 @@ test("кэш линии вырезает служебный текст ново�
     keyId: prepared.keyId,
   });
   assert.ok(second.ok);
-  await take(trainer.openingQuestion(second.session.id));
+  await take(trainer.reply(second.session.id, "Какой срок внедрения?"));
   const prompt = calls.filter((call) => !call.messages[0]?.text.startsWith(CUSTOMER_LINE_TASK)).at(-1)?.messages[0]?.text ?? "";
   assert.equal(prompt.includes(leaked), false);
   assert.equal(prompt.includes("Давить на срок."), true);
@@ -2346,7 +2346,7 @@ test("обрыв сборки линии не зовёт персонажа и �
   const customer = openAnalyst(trainer, prepared);
   assert.ok(customer.ok);
   const controller = new AbortController();
-  const iterator = trainer.openingQuestion(customer.session.id, controller.signal)[Symbol.asyncIterator]();
+  const iterator = trainer.reply(customer.session.id, "Какой срок внедрения?", controller.signal)[Symbol.asyncIterator]();
   const pending = iterator.next();
   await started;
   controller.abort();
@@ -2354,7 +2354,7 @@ test("обрыв сборки линии не зовёт персонажа и �
   assert.equal(step.done, true);
   assert.equal(kinds.includes("character"), false);
 
-  const speech = await take(trainer.openingQuestion(customer.session.id));
+  const speech = await take(trainer.reply(customer.session.id, "Какой срок внедрения?"));
   assert.equal(speech.some((event) => event.kind === "speech"), true);
   assert.equal(kinds.includes("character"), true);
 });
