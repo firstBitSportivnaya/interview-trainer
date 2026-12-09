@@ -33,6 +33,7 @@ import {
   type SaveCaseResult,
   type SaveKeyResult,
   type SaveProxyResult,
+  type SaveRoleTextResult,
   type SessionRecord,
   type SetPortfolioSentResult,
   type SourceFileRecord,
@@ -79,6 +80,16 @@ type Trainer = {
     executorId: string;
     keyId: string;
   }): OpenSessionResult;
+  openRoleSession(draft: {
+    role: string;
+    configuration?: string;
+    knowledgeArea?: string;
+    mustAsk?: string[];
+    executorId: string;
+    keyId: string;
+  }): OpenSessionResult;
+  saveRoleText(draft: { role: string; text: string }): SaveRoleTextResult;
+  readRoleText(role: string): string;
   readSession(sessionId: string): SessionRecord | undefined;
   readTranscript(sessionId: string): TranscriptLine[] | undefined;
   readReview(sessionId: string): ReviewRecord | undefined;
@@ -179,6 +190,19 @@ const SESSION_ERROR: Record<Exclude<OpenSessionResult, { ok: true }>["reason"] |
   assignment: "Назначения на этот проект нет.",
   character: "Выберите персонажа заказчика.",
   voice: "Выберите голос внутренней команды.",
+};
+
+/** Отказ открыть сессию по роли: роль вне каталога, ключа нет или не заполнено поле. */
+const ROLE_SESSION_ERROR: Record<"role" | "missing" | "incomplete", string> = {
+  role: "Выберите роль исполнителя.",
+  missing: "Ключ не найден или его секрет удалён.",
+  incomplete: "Заполните роль и ключ.",
+};
+
+/** Отказ записать текст роли. */
+const ROLE_TEXT_ERROR: Record<"role" | "forbidden", string> = {
+  role: "Выберите роль исполнителя.",
+  forbidden: "Текст роли записывает владелец.",
 };
 
 const SPEECH_ERROR: Record<"timeout" | "model" | "missing" | "secret", string> = {
@@ -632,6 +656,10 @@ function renderProfilePage(trainer: Trainer): string {
 function sessionLinks(trainer: Trainer, sessions: SessionRecord[]): string {
   return `<ul>${sessions
     .map((session) => {
+      if (session.kind === "role") {
+        const clarification = [session.configuration, session.knowledgeArea].filter(Boolean).join(" · ");
+        return `<li><a href="/sessions/${encodeURIComponent(session.id)}">${escapeHtml(session.role)}: ${escapeHtml(clarification || "уточнение не задано")}</a></li>`;
+      }
       const item = trainer.readCase(session.caseId);
       const title = item ? `${item.customerName} — ${item.title}` : "Сессия";
       return `<li><a href="/sessions/${encodeURIComponent(session.id)}">${escapeHtml(title)}: ${escapeHtml(session.character)}, ${escapeHtml(session.role)}</a></li>`;
@@ -642,10 +670,24 @@ function sessionLinks(trainer: Trainer, sessions: SessionRecord[]): string {
 /** Список сессий установки. Сам не открывает последнюю сессию. */
 function renderSessionIndex(trainer: Trainer): string {
   const sessions = trainer.listSessions();
-  const items = sessions.length === 0 ? "<p>Сессий пока нет.</p>" : sessionLinks(trainer, sessions);
+  const roleSessions = sessions.filter((session) => session.kind === "role");
+  const projectSessions = sessions.filter((session) => session.kind === "project");
+  const roleItems =
+    roleSessions.length === 0 ? "<p>Сессий по роли пока нет.</p>" : sessionLinks(trainer, roleSessions);
+  const projectItems =
+    projectSessions.length === 0 ? "<p>Сессий по проектам пока нет.</p>" : sessionLinks(trainer, projectSessions);
   return page(
     "Сессия",
-    `${pageHeading("Сессия", { eyebrow: "Сессия" })}<div class="card">${items}</div>`,
+    `${pageHeading("Сессия", { eyebrow: "Сессия" })}
+    <section class="card">
+      <h2>Сессии по роли</h2>
+      <p><a class="primary" href="/roles">Открыть сессию по роли →</a></p>
+      ${roleItems}
+    </section>
+    <section class="card">
+      <h2>Сессии по проектам</h2>
+      ${projectItems}
+    </section>`,
     "session",
   );
 }
@@ -658,6 +700,75 @@ function renderReviewIndex(trainer: Trainer): string {
     "Разбор",
     `${pageHeading("Разбор", { eyebrow: "Разбор" })}<div class="card">${items}</div>`,
     "review",
+  );
+}
+
+/**
+ * Страница сессии по роли: текст каждой роли и открытие новой репетиции.
+ * Проект и досье сюда не входят.
+ */
+function renderRoles(trainer: Trainer, error?: string, textError?: string, saved?: string): string {
+  const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
+  const textForms = PERFORMER_ROLES.map(
+    (role) => `<form method="post" action="/roles">
+      <input type="hidden" name="role" value="${escapeHtml(role)}">
+      <label>${escapeHtml(role)}
+        <textarea name="text">${escapeHtml(trainer.readRoleText(role))}</textarea>
+      </label>
+      <button type="submit">Сохранить текст роли</button>
+    </form>`,
+  ).join("");
+  const openForm =
+    keys.length === 0
+      ? "<p>Сначала сохраните рабочий ключ на странице ключей. Сессия по роли без ключа не открывается.</p>"
+      : `<form method="post" action="/sessions/role">
+        <label>Роль исполнителя
+          <select name="role" required>
+            ${PERFORMER_ROLES.map((role) => `<option value="${escapeHtml(role)}">${escapeHtml(role)}</option>`).join("")}
+          </select>
+        </label>
+        <label>Конфигурация
+          <input name="configuration" autocomplete="off">
+        </label>
+        <label>Область знаний
+          <input name="knowledgeArea" autocomplete="off">
+        </label>
+        <label>Вопросы, которые должны прозвучать, по одному в строке
+          <textarea name="mustAsk"></textarea>
+        </label>
+        <label>Ключ
+          <select name="keyId" required>
+            ${keys
+              .map(
+                (key) =>
+                  `<option value="${escapeHtml(key.id)}">${escapeHtml(PROTOCOL_LABEL[key.protocol])} — ${escapeHtml(key.modelName)}</option>`,
+              )
+              .join("")}
+          </select>
+        </label>
+        <button type="submit" class="primary">Открыть сессию по роли</button>
+      </form>`;
+  return page(
+    "Сессия по роли",
+    `${pageHeading("Сессия по роли", {
+      eyebrow: "Сессия по роли",
+      subtitle: "Репетиция по роли без проекта заказчика. Голос один — интервьюер по роли.",
+    })}
+    ${notice(error)}
+    ${notice(textError)}
+    ${done(saved)}
+    <section class="card">
+      <h2>Текст роли</h2>
+      <p>Текст задаёт владелец один раз для каждой роли. Уточнение задаётся при открытии сессии.</p>
+      ${textForms}
+    </section>
+    <section class="card">
+      <h2>Открыть сессию по роли</h2>
+      <p>Конфигурацию и область знаний можно оставить пустыми. Вопросы сохраняются на этой сессии.</p>
+      ${openForm}
+    </section>
+    <p><a href="/sessions">Все сессии</a></p>`,
+    "session",
   );
 }
 
@@ -695,8 +806,8 @@ function latestSessionBlock(trainer: Trainer): string {
   if (!latest) {
     return "<p>Сессий пока нет.</p>";
   }
-  const item = trainer.readCase(latest.caseId);
-  const title = item ? `${item.customerName} — ${item.title}` : "Сессия";
+  const item = latest.kind === "role" ? undefined : trainer.readCase(latest.caseId);
+  const title = latest.kind === "role" ? `Сессия по роли: ${latest.role}` : item ? `${item.customerName} — ${item.title}` : "Сессия";
   return `<div class="session-row"><span class="mark" aria-hidden="true">◉</span><a href="/sessions/${encodeURIComponent(latest.id)}">${escapeHtml(title)}: ${escapeHtml(latest.character)}, ${escapeHtml(latest.role)}</a></div>`;
 }
 
@@ -704,8 +815,8 @@ function latestSessionBlock(trainer: Trainer): string {
 function overviewHero(trainer: Trainer): string {
   const latest = trainer.listSessions().at(-1);
   if (latest) {
-    const item = trainer.readCase(latest.caseId);
-    const title = item ? `${item.customerName} — ${item.title}` : "Сессия";
+    const item = latest.kind === "role" ? undefined : trainer.readCase(latest.caseId);
+    const title = latest.kind === "role" ? `Сессия по роли: ${latest.role}` : item ? `${item.customerName} — ${item.title}` : "Сессия";
     return `<section class="hero">
       <p class="eyebrow">Следующий шаг</p>
       <h2>Вернитесь к разговору</h2>
@@ -1055,27 +1166,33 @@ function preparationBlock(trainer: Trainer, item: CaseRecord): string {
   </section>`;
 }
 
-function transcriptList(lines: TranscriptLine[]): string {
+function transcriptList(lines: TranscriptLine[], voiceLabel = "Персонаж", voiceLetter = "П"): string {
   if (lines.length === 0) {
     return `<p id="empty-transcript">Стенограмма пока пуста.</p>`;
   }
   return `<ol id="transcript">${lines
     .map((line) =>
-      bubbleItem(line.speaker === "персонаж" ? "Персонаж" : "Исполнитель", escapeHtml(line.text), line.kind),
+      bubbleItem(
+        line.speaker === "персонаж" ? voiceLabel : "Исполнитель",
+        escapeHtml(line.text),
+        line.kind,
+        line.speaker === "персонаж" ? voiceLetter : "И",
+      ),
     )
     .join("")}</ol>`;
 }
 
 /** Пузырь стенограммы. Текст уже экранирован. */
-function bubbleItem(who: string, htmlText: string, kind: TranscriptLine["kind"]): string {
+function bubbleItem(who: string, htmlText: string, kind: TranscriptLine["kind"], letter = "П"): string {
   const mine = who === "Исполнитель" ? " mine" : "";
-  const letter = who === "Исполнитель" ? "И" : "П";
   return `<li class="message${mine}" data-kind="${kind}"><span class="avatar" aria-hidden="true">${letter}</span><div class="bubble"><span class="who">${who}</span> ${htmlText}</div></li>`;
 }
 
 /** Поток первого вопроса и вопрос исполнителя. Текст реплики в скрипт не подставляется. */
-function sessionScript(sessionId: string, needsOpening: boolean): string {
+function sessionScript(sessionId: string, needsOpening: boolean, voiceLabel = "Персонаж", voiceLetter = "П"): string {
   return `<script>
+    const voiceLabel = ${JSON.stringify(voiceLabel)};
+    const voiceLetter = ${JSON.stringify(voiceLetter)};
     const openingBox = document.getElementById("opening");
     const live = document.getElementById("live");
     const form = document.getElementById("ask");
@@ -1112,7 +1229,7 @@ function sessionScript(sessionId: string, needsOpening: boolean): string {
       const avatar = document.createElement("span");
       avatar.className = "avatar";
       avatar.setAttribute("aria-hidden", "true");
-      avatar.textContent = who === "Исполнитель" ? "И" : "П";
+      avatar.textContent = who === "Исполнитель" ? "И" : voiceLetter;
       const bubble = document.createElement("div");
       bubble.className = "bubble";
       const name = document.createElement("span");
@@ -1167,7 +1284,7 @@ function sessionScript(sessionId: string, needsOpening: boolean): string {
         if (openingFailed) return;
         const spoken = openingBox.textContent;
         openingBox.textContent = "";
-        remember("Персонаж", spoken, "вопрос");
+        remember(voiceLabel, spoken, "вопрос");
       } catch {
         if (!openingBox.textContent) openingBox.textContent = "Первый вопрос не открылся.";
       }
@@ -1290,6 +1407,24 @@ function unansweredLine(lines: TranscriptLine[]): string {
 
 /** Досье, с которым открыта сессия. Позднее утверждение сюда не подставляется. */
 function sessionBasis(trainer: Trainer, session: SessionRecord, keyLabel: string): string {
+  if (session.kind === "role") {
+    const questions =
+      session.mustAsk.length === 0
+        ? "<p>Вопросы не заданы.</p>"
+        : `<ul id="session-questions">${session.mustAsk.map((question) => `<li>${escapeHtml(question)}</li>`).join("")}</ul>`;
+    return `<section id="session-basis">
+    <h2>Параметры сессии</h2>
+    <p class="meta-label">Роль</p>
+    <p>Роль исполнителя: ${escapeHtml(session.role)}</p>
+    <p class="meta-label">Уточнение</p>
+    <p>${escapeHtml(`Конфигурация: ${session.configuration || "не задана"}`)}</p>
+    <p>${escapeHtml(`Область знаний: ${session.knowledgeArea || "не задана"}`)}</p>
+    <p class="meta-label">Вопросы, которые должны прозвучать</p>
+    ${questions}
+    <p class="meta-label">Ключ</p>
+    <p>${escapeHtml(`Сессия помнит ключ: ${keyLabel}`)}</p>
+  </section>`;
+  }
   const dossier = trainer.readDossier(session.dossierId);
   return `<section id="session-basis">
     <h2>Параметры сессии</h2>
@@ -1332,14 +1467,18 @@ function reviewFactsBlock(review: ReviewRecord): string {
 }
 
 function renderSession(trainer: Trainer, session: SessionRecord, error?: string, speechError?: string): string {
-  const item = trainer.readCase(session.caseId);
+  const roleSession = session.kind === "role";
+  const item = roleSession ? undefined : trainer.readCase(session.caseId);
   const lines = trainer.readTranscript(session.id) ?? [];
   const review = trainer.readReview(session.id);
   const key = trainer.listKeys().find((itemKey) => itemKey.id === session.keyId);
   const keyLabel = key ? `${PROTOCOL_LABEL[key.protocol]} — ${key.modelName}` : "ключ сессии не найден";
   const open = session.status === "open";
-  const needsOpening = open && session.side === "заказчик" && !lines.some((line) => line.kind === "вопрос");
-  const title = item ? `${item.customerName} — ${item.title}` : "Сессия";
+  const needsOpening =
+    open && (roleSession || session.side === "заказчик") && !lines.some((line) => line.kind === "вопрос");
+  const title = roleSession ? `Сессия по роли: ${session.role}` : item ? `${item.customerName} — ${item.title}` : "Сессия";
+  const voiceLabel = roleSession ? "Интервьюер по роли" : "Персонаж";
+  const voiceLetter = roleSession ? "И" : "П";
   const ask = open
     ? `<div id="opening"></div>
     <div id="live" aria-live="polite"></div>
@@ -1355,7 +1494,11 @@ function renderSession(trainer: Trainer, session: SessionRecord, error?: string,
   const finish = open
     ? `<form method="post" action="/sessions/${encodeURIComponent(session.id)}/finish"><button type="submit" class="primary">Закончить сессию</button></form>`
     : "";
-  const back = item ? `<a href="${escapeHtml(casePath(item.id))}">К проекту</a>` : "";
+  const back = roleSession
+    ? `<a href="/roles">К сессии по роли</a>`
+    : item
+      ? `<a href="${escapeHtml(casePath(item.id))}">К проекту</a>`
+      : "";
   const reviewText = review
     ? `<h2>Разбор</h2>
     <pre id="review">${escapeHtml(review.text)}</pre>
@@ -1365,8 +1508,12 @@ function renderSession(trainer: Trainer, session: SessionRecord, error?: string,
   return page(
     title,
     `${pageHeading(title, {
-      eyebrow: "Сессия",
-      subtitle: item ? `${item.title} · ${item.customerName}` : undefined,
+      eyebrow: roleSession ? "Сессия по роли" : "Сессия",
+      subtitle: roleSession
+        ? [session.configuration, session.knowledgeArea].filter(Boolean).join(" · ") || "уточнение не задано"
+        : item
+          ? `${item.title} · ${item.customerName}`
+          : undefined,
       actions: `${back}${finish}`,
     })}
     ${speech}
@@ -1374,7 +1521,7 @@ function renderSession(trainer: Trainer, session: SessionRecord, error?: string,
     <div class="chat-layout">
       <section class="card">
         <h2>Стенограмма</h2>
-        ${transcriptList(lines)}
+        ${transcriptList(lines, voiceLabel, voiceLetter)}
         ${ask}
         ${reviewText}
       </section>
@@ -1382,7 +1529,7 @@ function renderSession(trainer: Trainer, session: SessionRecord, error?: string,
         ${sessionBasis(trainer, session, keyLabel)}
       </div>
     </div>
-    ${open ? sessionScript(session.id, needsOpening) : ""}`,
+    ${open ? sessionScript(session.id, needsOpening, voiceLabel, voiceLetter) : ""}`,
     "session",
   );
 }
@@ -2000,6 +2147,20 @@ function knownSessionError(reason: string | null): string | undefined {
   return undefined;
 }
 
+function knownRoleSessionError(reason: string | null): string | undefined {
+  if (reason === "role" || reason === "missing" || reason === "incomplete") {
+    return ROLE_SESSION_ERROR[reason];
+  }
+  return undefined;
+}
+
+function knownRoleTextError(reason: string | null): string | undefined {
+  if (reason === "role" || reason === "forbidden") {
+    return ROLE_TEXT_ERROR[reason];
+  }
+  return undefined;
+}
+
 function knownFileError(reason: string | null): string | undefined {
   if (reason === "size") {
     return `Файл больше ${FILE_BODY_LIMIT / (1024 * 1024)} МиБ. Страница его не принимает.`;
@@ -2244,6 +2405,19 @@ function showSessions(trainer: Trainer, response: ServerResponse): void {
   sendHtml(response, renderSessionIndex(trainer));
 }
 
+function showRoles(trainer: Trainer, response: ServerResponse, url: URL): void {
+  const saved = url.searchParams.get("roleSaved") === "1" ? "Текст роли сохранён." : undefined;
+  sendHtml(
+    response,
+    renderRoles(
+      trainer,
+      knownRoleSessionError(url.searchParams.get("error")),
+      knownRoleTextError(url.searchParams.get("textError")),
+      saved,
+    ),
+  );
+}
+
 function showReviews(trainer: Trainer, response: ServerResponse): void {
   sendHtml(response, renderReviewIndex(trainer));
 }
@@ -2334,6 +2508,31 @@ function saveProfileForm(trainer: Trainer, response: ServerResponse, fields: URL
     cases: fields.get("cases") ?? "",
   });
   redirect(response, "/profile");
+}
+
+function saveRoleTextForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  const saved = trainer.saveRoleText({
+    role: fields.get("role") ?? "",
+    text: fields.get("text") ?? "",
+  });
+  redirect(response, saved.ok ? "/roles?roleSaved=1" : `/roles?textError=${saved.reason}`);
+}
+
+function openRoleSessionForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  const opened = trainer.openRoleSession({
+    role: fields.get("role") ?? "",
+    configuration: fields.get("configuration") ?? "",
+    knowledgeArea: fields.get("knowledgeArea") ?? "",
+    mustAsk: characterLines(fields.get("mustAsk") ?? ""),
+    executorId: OWNER_EXECUTOR_ID,
+    keyId: fields.get("keyId") ?? "",
+  });
+  redirect(
+    response,
+    opened.ok
+      ? `/sessions/${encodeURIComponent(opened.session.id)}`
+      : `/roles?error=${opened.reason}`,
+  );
 }
 
 function saveCustomerForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
@@ -2702,6 +2901,7 @@ const pages = new Map<string, PageHandler>([
   ["/keys", showKeys],
   ["/cases", showCases],
   ["/sessions", showSessions],
+  ["/roles", showRoles],
   ["/reviews", showReviews],
   ["/profile", showProfile],
 ]);
@@ -2732,6 +2932,8 @@ const forms = new Map<string, FormHandler>([
   ["/customers", saveCustomerForm],
   ["/customers/delete", deleteCustomerForm],
   ["/cases", saveCaseForm],
+  ["/roles", saveRoleTextForm],
+  ["/sessions/role", openRoleSessionForm],
 ]);
 
 type ScopedFormHandler = (

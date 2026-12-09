@@ -345,6 +345,21 @@ export type RolePreparationRecord = {
   notes: string[];
 };
 
+/** Вид записи хода по роли. Правок досье у сессии по роли нет: только пробелы, сигналы, расхождения и линия. */
+export type RolePreparationEntryKind = "gap" | "watch" | "divergence" | "line";
+
+/** Запись хода подготовки сессии по роли. Пробел закрывает поздний разбор. */
+export type RolePreparationEntry = {
+  id: string;
+  role: PerformerRole;
+  executorId: string;
+  configuration: string;
+  knowledgeArea: string;
+  kind: RolePreparationEntryKind;
+  text: string;
+  status: "open" | "closed";
+};
+
 /** Заметка в ход подготовки по роли. Уточнение можно оставить пустым. */
 export type RolePreparationDraft = {
   role: string;

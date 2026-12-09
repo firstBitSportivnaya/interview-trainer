@@ -36,9 +36,12 @@ import {
   type PreparationEntry,
   type PreparationRecord,
   profileExecutorId,
+  type ReviewFacts,
   type ReviewRecord,
   type RevokeAssignmentResult,
   type RolePreparationDraft,
+  type RolePreparationEntry,
+  type RolePreparationEntryKind,
   type RolePreparationRecord,
   type RoleSessionDraft,
   type SaveCaseResult,
@@ -74,6 +77,10 @@ import {
   openingTask,
   parseDraft,
   preparationLog,
+  ROLE_OPENING_TASK,
+  ROLE_REPLY_TASK,
+  roleInterviewPrompt,
+  roleReviewPrompt,
   withoutServiceText,
 } from "./trainer-prompts.ts";
 import {
@@ -154,6 +161,8 @@ export type {
   WritePreparationResult,
   RolePreparationRecord,
   RolePreparationDraft,
+  RolePreparationEntry,
+  RolePreparationEntryKind,
   WriteRolePreparationResult,
   RoleSessionDraft,
   SaveRoleTextResult,
@@ -456,6 +465,233 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       knowledgeArea,
       notes: rows.map((row) => textColumn(row, "note")),
     };
+  }
+
+  /** Записи хода подготовки сессии по роли: пробелы, сигналы, расхождения и линия. */
+  function readRolePreparationEntriesFrom(
+    role: PerformerRole,
+    executorId: string,
+    configuration: string,
+    knowledgeArea: string,
+  ): RolePreparationEntry[] {
+    const rows = database
+      .prepare(
+        `SELECT id, kind, body, status FROM role_preparation_entries
+         WHERE role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         ORDER BY rowid`,
+      )
+      .all(role, executorId, configuration, knowledgeArea) as Row[];
+    return rows.map((row) => {
+      const kind = textColumn(row, "kind");
+      const status = textColumn(row, "status");
+      if (
+        (kind !== "gap" && kind !== "watch" && kind !== "divergence" && kind !== "line") ||
+        (status !== "open" && status !== "closed")
+      ) {
+        throw new Error("Запись хранилища повреждена");
+      }
+      return {
+        id: textColumn(row, "id"),
+        role,
+        executorId,
+        configuration,
+        knowledgeArea,
+        kind,
+        text: textColumn(row, "body"),
+        status,
+      };
+    });
+  }
+
+  function rolePreparationEntries(session: SessionRecord): RolePreparationEntry[] {
+    return readRolePreparationEntriesFrom(
+      session.role,
+      session.executorId,
+      session.configuration,
+      session.knowledgeArea,
+    );
+  }
+
+  /** Дописывает факты разбора в ход сессии по роли. Правок досье здесь нет. */
+  function applyRoleReviewFacts(session: SessionRecord, facts: ReviewFacts): void {
+    const coveredBodies = new Set<string>();
+    const findGap = database.prepare(
+      `SELECT body FROM role_preparation_entries
+       WHERE id = ? AND role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         AND kind = 'gap' AND status = 'open'`,
+    );
+    const closeGap = database.prepare(
+      `UPDATE role_preparation_entries SET status = 'closed'
+       WHERE id = ? AND role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         AND kind = 'gap' AND status = 'open'`,
+    );
+    for (const id of facts.covered) {
+      const row = findGap.get(
+        id,
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+      ) as Row | undefined;
+      if (!row) {
+        continue;
+      }
+      coveredBodies.add(textColumn(row, "body"));
+      closeGap.run(
+        id,
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+      );
+    }
+    const insert = database.prepare(
+      `INSERT INTO role_preparation_entries (
+         id, role, executor_id, configuration, knowledge_area, kind, body, status
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open')`,
+    );
+    const sameOpen = database.prepare(
+      `SELECT id FROM role_preparation_entries
+       WHERE role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         AND kind = ? AND status = 'open' AND body = ?`,
+    );
+    const add = (kind: RolePreparationEntryKind, body: string): void => {
+      const text = body.trim();
+      if (!text || (kind === "gap" && coveredBodies.has(text))) {
+        return;
+      }
+      const existing = sameOpen.get(
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+        kind,
+        text,
+      );
+      if (existing) {
+        return;
+      }
+      insert.run(
+        randomUUID(),
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+        kind,
+        text,
+      );
+    };
+    for (const gap of facts.gaps) {
+      add("gap", gap);
+    }
+    for (const item of facts.watch) {
+      add("watch", item);
+    }
+    for (const item of facts.divergence) {
+      add("divergence", item);
+    }
+    add("line", facts.line);
+  }
+
+  /** Текст роли установки. Роль вне каталога даёт пустую строку. */
+  function readRoleTextValue(role: string): string {
+    const value = role.trim();
+    if (!isPerformerRole(value)) {
+      return "";
+    }
+    const row = database.prepare("SELECT body FROM role_texts WHERE role = ?").get(value) as Row | undefined;
+    return row ? textColumn(row, "body") : "";
+  }
+
+  /**
+   * Заканчивает сессию по роли: разбор по профилю, тексту роли и ходу подготовки.
+   * Числовой оценки нет. Сбой оставляет сессию открытой, стенограмма сохраняется.
+   */
+  async function finishRoleSession(session: SessionRecord): Promise<FinishSessionResult> {
+    if (session.status !== "open" || finishing.has(session.id)) {
+      return { ok: false, reason: "finished" };
+    }
+    finishing.add(session.id);
+    try {
+      const preparation = readRolePreparationRecord(
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+      );
+      const entries = rolePreparationEntries(session);
+      const roleText = readRoleTextValue(session.role);
+      const profile = loadProfile(session.executorId);
+      const histories = reviewTranscriptParts(readTranscriptRows(session.id));
+      const parts: ReviewPart[] = [];
+      for (const [index, history] of histories.entries()) {
+        const prompt = roleReviewPrompt({
+          role: session.role,
+          roleText,
+          configuration: session.configuration,
+          knowledgeArea: session.knowledgeArea,
+          mustAsk: session.mustAsk,
+          profile,
+          notes: preparation?.notes ?? [],
+          entries,
+          history,
+          part: histories.length > 1 ? { number: index + 1, total: histories.length } : undefined,
+        });
+        const spoken = { text: "", failed: false };
+        for await (const event of streamKey(
+          session,
+          [{ role: "user", text: prompt }],
+          spoken,
+          undefined,
+          REVIEW_TOKENS,
+        )) {
+          if (event.kind === "failure") {
+            return event.reason === "model" && event.detail
+              ? { ok: false, reason: "model", detail: event.detail }
+              : { ok: false, reason: event.reason };
+          }
+        }
+        const part = splitReview(spoken.text.trim());
+        if (spoken.failed || !part.prose) {
+          return { ok: false, reason: "model", detail: "empty" };
+        }
+        parts.push(part);
+      }
+      const reviewResult = mergeReviewParts(parts);
+      const facts = reviewResult.facts ? { ...reviewResult.facts, proposals: [] } : undefined;
+      const current = loadSession(session.id);
+      if (!current || current.status !== "open") {
+        return { ok: false, reason: "finished" };
+      }
+      try {
+        inTransaction(database, () => {
+          const stillOpen = loadSession(session.id);
+          if (!stillOpen || stillOpen.status !== "open") {
+            throw new Error("Сессия уже закончена");
+          }
+          database
+            .prepare(
+              "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
+            )
+            .run(reviewResult.prose, facts ? JSON.stringify(facts) : "", session.id);
+          if (facts) {
+            applyRoleReviewFacts(stillOpen, facts);
+          }
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === "Сессия уже закончена") {
+          return { ok: false, reason: "finished" };
+        }
+        throw error;
+      }
+      const saved = loadSession(session.id);
+      const review = readReviewRow(session.id);
+      return saved && saved.status === "finished" && review
+        ? { ok: true, session: saved, review }
+        : { ok: false, reason: "model" };
+    } finally {
+      finishing.delete(session.id);
+    }
   }
 
   return {
@@ -1356,6 +1592,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       if (session.status !== "open" || finishing.has(session.id)) {
         return { ok: false, reason: "finished" };
       }
+      if (session.kind === "role") {
+        return finishRoleSession(session);
+      }
       const dossier = loadDossier(session.dossierId);
       if (!dossier) {
         return { ok: false, reason: "missing" };
@@ -1451,7 +1690,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       if (session.status !== "open") {
         return;
       }
-      if (session.kind !== "project" || !session.side) {
+      if (session.kind === "project" && !session.side) {
         return;
       }
       if (hasOpeningQuestion(session.id) || openingReservations.has(session.id)) {
@@ -1459,29 +1698,51 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       }
       openingReservations.add(session.id);
       try {
-        const dossier = loadDossier(session.dossierId);
-        if (!dossier) {
-          yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
-          return;
+        let prompt: string;
+        if (session.kind === "role") {
+          const preparation = readRolePreparationRecord(
+            session.role,
+            session.executorId,
+            session.configuration,
+            session.knowledgeArea,
+          );
+          prompt = roleInterviewPrompt({
+            role: session.role,
+            roleText: readRoleTextValue(session.role),
+            configuration: session.configuration,
+            knowledgeArea: session.knowledgeArea,
+            mustAsk: session.mustAsk,
+            profile: loadProfile(session.executorId),
+            notes: preparation?.notes ?? [],
+            entries: rolePreparationEntries(session),
+            history: [],
+            task: ROLE_OPENING_TASK,
+          });
+        } else {
+          const dossier = loadDossier(session.dossierId);
+          if (!dossier || !session.side) {
+            yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
+            return;
+          }
+          const askExperience = session.side === "заказчик" && portfolioMarked(session.caseId);
+          const task = openingTask(session.role, askExperience);
+          const turn = await fragmentsForTurn(session, task, "заказчик");
+          if (signal?.aborted) {
+            return;
+          }
+          prompt = materialPrompt({
+            character: session.character,
+            side: session.side,
+            role: session.role,
+            material: dossier.material,
+            history: [],
+            fragments: turn.bodies,
+            numbersDisputed: turn.numbersDisputed,
+            edges: turn.edges,
+            profile: askExperience ? loadProfile(session.executorId) : undefined,
+            task,
+          });
         }
-        const askExperience = session.side === "заказчик" && portfolioMarked(session.caseId);
-        const task = openingTask(session.role, askExperience);
-        const turn = await fragmentsForTurn(session, task, "заказчик");
-        if (signal?.aborted) {
-          return;
-        }
-        const prompt = materialPrompt({
-          character: session.character,
-          side: session.side,
-          role: session.role,
-          material: dossier.material,
-          history: [],
-          fragments: turn.bodies,
-          numbersDisputed: turn.numbersDisputed,
-          edges: turn.edges,
-          profile: askExperience ? loadProfile(session.executorId) : undefined,
-          task,
-        });
         const spoken = { text: "", failed: false };
         yield* streamKey(session, [{ role: "user", text: prompt }], spoken, signal);
         if (!spoken.failed && spoken.text && !signal?.aborted) {
@@ -1509,9 +1770,6 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       if (session.status !== "open") {
         return;
       }
-      if (session.kind !== "project") {
-        return;
-      }
       const text = line.trim();
       if (!text) {
         return;
@@ -1529,31 +1787,54 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         if (!current || current.status !== "open") {
           return;
         }
-        const turn = await fragmentsForTurn(current, text);
-        let task = characterTask(current, text, turn);
-        if (task.ok && task.customerLine) {
-          if (signal?.aborted) {
-            return;
-          }
-          const prepared = await assembleCustomerLine(
-            current,
-            task.customerLine.material,
-            task.customerLine.draft,
-            task.customerLine.secrets,
-            signal,
+        let promptText: string;
+        if (current.kind === "role") {
+          const preparation = readRolePreparationRecord(
+            current.role,
+            current.executorId,
+            current.configuration,
+            current.knowledgeArea,
           );
-          if (signal?.aborted) {
+          promptText = roleInterviewPrompt({
+            role: current.role,
+            roleText: readRoleTextValue(current.role),
+            configuration: current.configuration,
+            knowledgeArea: current.knowledgeArea,
+            mustAsk: current.mustAsk,
+            profile: loadProfile(current.executorId),
+            notes: preparation?.notes ?? [],
+            entries: rolePreparationEntries(current),
+            history: readTranscriptRows(current.id),
+            task: `${ROLE_REPLY_TASK}\n\nРеплика исполнителя:\n${text}`,
+          });
+        } else {
+          const turn = await fragmentsForTurn(current, text);
+          let task = characterTask(current, text, turn);
+          if (task.ok && task.customerLine) {
+            if (signal?.aborted) {
+              return;
+            }
+            const prepared = await assembleCustomerLine(
+              current,
+              task.customerLine.material,
+              task.customerLine.draft,
+              task.customerLine.secrets,
+              signal,
+            );
+            if (signal?.aborted) {
+              return;
+            }
+            task = characterTask(current, text, turn, prepared);
+          }
+          if (!task.ok) {
+            yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
             return;
           }
-          task = characterTask(current, text, turn, prepared);
-        }
-        if (!task.ok) {
-          yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
-          return;
+          promptText = task.text;
         }
         const duplicate = sameUnanswered(current.id, text);
         const spoken = { text: "", failed: false };
-        yield* streamKey(current, [{ role: "user", text: task.text }], spoken, signal);
+        yield* streamKey(current, [{ role: "user", text: promptText }], spoken, signal);
         const lines: { speaker: TranscriptSpeaker; kind: TranscriptKind; text: string }[] = [];
         if (!duplicate) {
           lines.push({ speaker: "исполнитель", kind: "реплика", text });
@@ -1722,12 +2003,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
 
     /** Текст роли установки. Роль вне каталога и незаполненный текст дают пустую строку. */
     readRoleText(role: string): string {
-      const value = role.trim();
-      if (!isPerformerRole(value)) {
-        return "";
-      }
-      const row = database.prepare("SELECT body FROM role_texts WHERE role = ?").get(value) as Row | undefined;
-      return row ? textColumn(row, "body") : "";
+      return readRoleTextValue(role);
     },
 
     /**
@@ -1771,6 +2047,20 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return undefined;
       }
       return readRolePreparationRecord(value, executorId.trim(), configuration.trim(), knowledgeArea.trim());
+    },
+
+    /** Возвращает записи хода сессии по роли, включая закрытые. Чужая роль — пустой список. */
+    readRolePreparationEntries(
+      role: string,
+      configuration: string,
+      knowledgeArea: string,
+      executorId: string,
+    ): RolePreparationEntry[] {
+      const value = role.trim();
+      if (!isPerformerRole(value)) {
+        return [];
+      }
+      return readRolePreparationEntriesFrom(value, executorId.trim(), configuration.trim(), knowledgeArea.trim());
     },
   };
 }

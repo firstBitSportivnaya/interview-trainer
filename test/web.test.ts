@@ -349,6 +349,15 @@ test("ошибка записи не останавливает веб", async (
     deleteDossier() {
       return { ok: false, reason: "missing" };
     },
+    openRoleSession() {
+      return { ok: false, reason: "missing" };
+    },
+    saveRoleText() {
+      return { ok: false, reason: "role" };
+    },
+    readRoleText() {
+      return "";
+    },
   });
 
   try {
