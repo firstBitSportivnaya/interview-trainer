@@ -1203,6 +1203,7 @@ test("проект, досье, сессия, ход подготовки и к�
   });
   assert.deepEqual(withoutTime(restarted.readSession(openedSession.session.id)), {
     id: openedSession.session.id,
+    kind: "project",
     caseId: prepared.caseId,
     dossierId: prepared.dossierId,
     side: "заказчик",
@@ -1211,6 +1212,9 @@ test("проект, досье, сессия, ход подготовки и к�
     executorId: "владелец",
     keyId: prepared.keyId,
     status: "open",
+    configuration: "",
+    knowledgeArea: "",
+    mustAsk: [],
   });
   assert.deepEqual(restarted.readPreparation(prepared.caseId, "аналитик", "владелец"), {
     caseId: prepared.caseId,

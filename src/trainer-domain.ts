@@ -159,12 +159,20 @@ export type ApproveDossierResult =
 /** Сессия. Законченная хранит разбор отдельно от стенограммы. */
 export type SessionStatus = "open" | "finished";
 
-/** Сессия, открытая или уже законченная. */
+/** Сессия по проекту или сессия по роли без проекта. */
+export type SessionKind = "project" | "role";
+
+/**
+ * Сессия, открытая или уже законченная.
+ * У сессии по роли нет проекта, досье и стороны: caseId, dossierId и side пустые.
+ * Уточнение и вопросы относятся к сессии по роли; у сессии по проекту они пустые.
+ */
 export type SessionRecord = {
   id: string;
+  kind: SessionKind;
   caseId: string;
   dossierId: string;
-  side: Side;
+  side: Side | "";
   character: string;
   role: PerformerRole;
   executorId: string;
@@ -172,6 +180,12 @@ export type SessionRecord = {
   status: SessionStatus;
   /** Время открытия. Чтение его не сдвигает. У сессии прежней формы оно пустое. */
   createdAt: string;
+  /** Конфигурация из уточнения сессии по роли. */
+  configuration: string;
+  /** Область знаний из уточнения сессии по роли. */
+  knowledgeArea: string;
+  /** Вопросы, которые должны прозвучать в сессии по роли. */
+  mustAsk: string[];
 };
 
 /** Текст разбора. Числовой оценки в нём нет. */
@@ -209,6 +223,22 @@ export type SessionDraft = {
   executorId: string;
   keyId: string;
 };
+
+/**
+ * Поля открытия сессии по роли.
+ * Проекта и досье нет. Уточнение можно оставить пустым, вопросы — не обязательно.
+ */
+export type RoleSessionDraft = {
+  role: string;
+  configuration?: string;
+  knowledgeArea?: string;
+  mustAsk?: readonly string[];
+  executorId: string;
+  keyId: string;
+};
+
+/** Отказ записать текст роли: роль вне каталога или пишет не владелец. */
+export type SaveRoleTextResult = { ok: true } | { ok: false; reason: "role" | "forbidden" };
 
 /** Речь модели или отказ, который владельцу виден отдельно от речи. */
 export type SpeechEvent =
@@ -305,6 +335,29 @@ export type PreparationDraft = {
   executorId: string;
   note: string;
 };
+
+/** Ход подготовки сессии по роли: исполнитель, роль и уточнение без проекта. */
+export type RolePreparationRecord = {
+  role: PerformerRole;
+  executorId: string;
+  configuration: string;
+  knowledgeArea: string;
+  notes: string[];
+};
+
+/** Заметка в ход подготовки по роли. Уточнение можно оставить пустым. */
+export type RolePreparationDraft = {
+  role: string;
+  configuration?: string;
+  knowledgeArea?: string;
+  executorId?: string;
+  note: string;
+};
+
+/** Отказ дописать ход по роли: роль чужая или заметка пустая. */
+export type WriteRolePreparationResult =
+  | { ok: true; preparation: RolePreparationRecord }
+  | { ok: false; reason: "role" | "incomplete" };
 
 /** Отказ дописать ход: проекта нет, роль чужая или заметка пустая. */
 export type WritePreparationResult =

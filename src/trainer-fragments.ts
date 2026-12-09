@@ -689,9 +689,10 @@ export function trainerFragments(
   async function fragmentsForTurn(
     session: SessionRecord,
     task: string,
-    visibleTo = session.side,
+    visibleTo?: Side,
   ): Promise<TurnFragments> {
-    if (!embeddings) {
+    const side = visibleTo ?? session.side;
+    if (!embeddings || !side) {
       return EMPTY_TURN_FRAGMENTS;
     }
     await ensureFragmentIndex(session.id);
@@ -708,7 +709,7 @@ export function trainerFragments(
     const visible: OpenFragment[] = [];
     for (const item of loadFragmentRows(session.id)
       .map((fragment, index) => ({ fragment, index, score: cosine(query, fragment.vector) }))
-      .filter((item) => layerOpenToSide(visibleTo, item.fragment.layer))
+      .filter((item) => layerOpenToSide(side, item.fragment.layer))
       .sort((left, right) => right.score - left.score || left.index - right.index)) {
       const layer = item.fragment.layer;
       if (layer !== "material" && layer !== "serviceLayer") {
@@ -726,7 +727,7 @@ export function trainerFragments(
     const edges: string[] = [];
     for (const item of loadEdgeRows(session.id)
       .map((edge, index) => ({ edge, index, score: cosine(query, edge.vector) }))
-      .filter((item) => layerOpenToSide(visibleTo, item.edge.layer))
+      .filter((item) => layerOpenToSide(side, item.edge.layer))
       .sort((left, right) => right.score - left.score || left.index - right.index)) {
       const layer = item.edge.layer;
       if (layer !== "material" && layer !== "serviceLayer") {

@@ -31,15 +31,20 @@ import {
   type OpenSessionResult,
   OWNER_EXECUTOR_ID,
   type OwnerProfile,
+  type PerformerRole,
   type PreparationDraft,
   type PreparationEntry,
   type PreparationRecord,
   profileExecutorId,
   type ReviewRecord,
   type RevokeAssignmentResult,
+  type RolePreparationDraft,
+  type RolePreparationRecord,
+  type RoleSessionDraft,
   type SaveCaseResult,
   type SaveKeyResult,
   type SaveProxyResult,
+  type SaveRoleTextResult,
   type SessionDraft,
   type SessionRecord,
   type SetPortfolioSentResult,
@@ -51,6 +56,7 @@ import {
   type TranscriptSpeaker,
   type UnreadFileRecord,
   type WritePreparationResult,
+  type WriteRolePreparationResult,
 } from "./trainer-domain.ts";
 import { trainerFragments, type TurnFragments } from "./trainer-fragments.ts";
 import {
@@ -146,6 +152,11 @@ export type {
   PreparationRecord,
   PreparationDraft,
   WritePreparationResult,
+  RolePreparationRecord,
+  RolePreparationDraft,
+  WriteRolePreparationResult,
+  RoleSessionDraft,
+  SaveRoleTextResult,
   PreparationKind,
   PreparationEntry,
   DismissPreparationResult,
@@ -340,6 +351,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     turn: TurnFragments,
     preparedLine?: string,
   ): { ok: true; text: string; customerLine?: { material: string; draft: string; secrets: readonly string[] } } | { ok: false } {
+    if (session.kind !== "project" || !session.side || !session.dossierId) {
+      return { ok: false };
+    }
     const dossier = loadDossier(session.dossierId);
     const caseRow = database.prepare(`${caseQuery} WHERE cases.id = ?`).get(session.caseId) as Row | undefined;
     if (!dossier || !caseRow) {
@@ -417,6 +431,32 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   const replyTail = new Map<string, Promise<void>>();
   /** Сессии, у которых разбор уже пошёл к модели и ещё не записан. */
   const finishing = new Set<string>();
+
+  /** Заметки хода подготовки сессии по роли. Проект в ключ не входит. */
+  function readRolePreparationRecord(
+    role: PerformerRole,
+    executorId: string,
+    configuration: string,
+    knowledgeArea: string,
+  ): RolePreparationRecord | undefined {
+    const rows = database
+      .prepare(
+        `SELECT note FROM role_preparation_notes
+         WHERE role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         ORDER BY rowid`,
+      )
+      .all(role, executorId, configuration, knowledgeArea) as Row[];
+    if (rows.length === 0) {
+      return undefined;
+    }
+    return {
+      role,
+      executorId,
+      configuration,
+      knowledgeArea,
+      notes: rows.map((row) => textColumn(row, "note")),
+    };
+  }
 
   return {
     /** Закрывает файл хранилища. Повторный вызов ничего не делает. */
@@ -1182,6 +1222,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
 
       const session: SessionRecord = {
         id: randomUUID(),
+        kind: "project",
         caseId,
         dossierId,
         side,
@@ -1191,14 +1232,17 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         keyId,
         status: "open",
         createdAt: recordTime(),
+        configuration: "",
+        knowledgeArea: "",
+        mustAsk: [],
       };
       try {
         inTransaction(database, () => {
           database
             .prepare(
               `INSERT INTO sessions (
-                 id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+                 id, kind, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, created_at
+               ) VALUES (?, 'project', ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
             )
             .run(
               session.id,
@@ -1219,6 +1263,65 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         }
         throw error;
       }
+      return { ok: true, session };
+    },
+
+    /**
+     * Открывает сессию по роли без проекта и досье по ADR-0023.
+     * Уточнение и вопросы сохраняются на сессии. Роль сверяется с каталогом.
+     * Ограничение одной открытой сессии тройки проекта к сессии по роли не относится.
+     */
+    openRoleSession(draft: RoleSessionDraft): OpenSessionResult {
+      const role = draft.role.trim();
+      const executorId = draft.executorId.trim();
+      const keyId = draft.keyId.trim();
+      if (!role || !executorId || !keyId) {
+        return { ok: false, reason: "incomplete" };
+      }
+      if (!isPerformerRole(role)) {
+        return { ok: false, reason: "role" };
+      }
+      const key = database.prepare("SELECT id, secret FROM keys WHERE id = ?").get(keyId) as Row | undefined;
+      if (!key || textColumn(key, "secret") === "") {
+        return { ok: false, reason: "missing" };
+      }
+      const configuration = (draft.configuration ?? "").trim();
+      const knowledgeArea = (draft.knowledgeArea ?? "").trim();
+      const mustAsk = (draft.mustAsk ?? []).map((question) => question.trim()).filter((question) => question.length > 0);
+      const session: SessionRecord = {
+        id: randomUUID(),
+        kind: "role",
+        caseId: "",
+        dossierId: "",
+        side: "",
+        character: "интервьюер по роли",
+        role,
+        executorId,
+        keyId,
+        status: "open",
+        createdAt: recordTime(),
+        configuration,
+        knowledgeArea,
+        mustAsk,
+      };
+      database
+        .prepare(
+          `INSERT INTO sessions (
+             id, kind, case_id, dossier_id, side, character_name, role, executor_id, key_id, status,
+             created_at, configuration, knowledge_area, must_ask
+           ) VALUES (?, 'role', NULL, NULL, NULL, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+        )
+        .run(
+          session.id,
+          session.character,
+          session.role,
+          session.executorId,
+          session.keyId,
+          session.createdAt,
+          session.configuration,
+          session.knowledgeArea,
+          session.mustAsk.length > 0 ? JSON.stringify(session.mustAsk) : "",
+        );
       return { ok: true, session };
     },
 
@@ -1348,6 +1451,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       if (session.status !== "open") {
         return;
       }
+      if (session.kind !== "project" || !session.side) {
+        return;
+      }
       if (hasOpeningQuestion(session.id) || openingReservations.has(session.id)) {
         return;
       }
@@ -1401,6 +1507,9 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return;
       }
       if (session.status !== "open") {
+        return;
+      }
+      if (session.kind !== "project") {
         return;
       }
       const text = line.trim();
@@ -1588,6 +1697,80 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return undefined;
       }
       return readPreparationRecord(caseId, role, executorId);
+    },
+
+    /**
+     * Записывает текст роли установки по ADR-0023.
+     * Роль одна из пяти и текст общий для установки. Пишет владелец.
+     */
+    saveRoleText(draft: { role: string; text: string; executorId?: string }): SaveRoleTextResult {
+      if (foreignExecutor(draft.executorId)) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const role = draft.role.trim();
+      if (!isPerformerRole(role)) {
+        return { ok: false, reason: "role" };
+      }
+      database
+        .prepare(
+          `INSERT INTO role_texts (role, body) VALUES (?, ?)
+           ON CONFLICT(role) DO UPDATE SET body = excluded.body`,
+        )
+        .run(role, draft.text.trim());
+      return { ok: true };
+    },
+
+    /** Текст роли установки. Роль вне каталога и незаполненный текст дают пустую строку. */
+    readRoleText(role: string): string {
+      const value = role.trim();
+      if (!isPerformerRole(value)) {
+        return "";
+      }
+      const row = database.prepare("SELECT body FROM role_texts WHERE role = ?").get(value) as Row | undefined;
+      return row ? textColumn(row, "body") : "";
+    },
+
+    /**
+     * Дописывает заметку в ход подготовки сессии по роли.
+     * Ключ хода — исполнитель, роль и уточнение; проекта здесь нет.
+     */
+    writeRolePreparation(draft: RolePreparationDraft): WriteRolePreparationResult {
+      const role = draft.role.trim();
+      const executorId = (draft.executorId ?? OWNER_EXECUTOR_ID).trim();
+      const configuration = (draft.configuration ?? "").trim();
+      const knowledgeArea = (draft.knowledgeArea ?? "").trim();
+      const note = draft.note.trim();
+      if (!role || !executorId || !note) {
+        return { ok: false, reason: "incomplete" };
+      }
+      if (!isPerformerRole(role)) {
+        return { ok: false, reason: "role" };
+      }
+      database
+        .prepare(
+          `INSERT INTO role_preparation_notes (id, role, executor_id, configuration, knowledge_area, note)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(randomUUID(), role, executorId, configuration, knowledgeArea, note);
+      const preparation = readRolePreparationRecord(role, executorId, configuration, knowledgeArea);
+      if (!preparation) {
+        throw new Error("Ход подготовки по роли не записан");
+      }
+      return { ok: true, preparation };
+    },
+
+    /** Возвращает ход подготовки сессии по роли. Заметок ещё нет — записи нет. */
+    readRolePreparation(
+      role: string,
+      configuration: string,
+      knowledgeArea: string,
+      executorId: string,
+    ): RolePreparationRecord | undefined {
+      const value = role.trim();
+      if (!isPerformerRole(value)) {
+        return undefined;
+      }
+      return readRolePreparationRecord(value, executorId.trim(), configuration.trim(), knowledgeArea.trim());
     },
   };
 }

@@ -31,13 +31,38 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 6;
+export const STORE_VERSION = 7;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
 
 /** Собирает список SQL-литералов для CHECK. Значения каталога кавычек не содержат. */
 function sqlTextList(values: readonly string[]): string {
   return values.map((value) => `'${value.replaceAll("'", "''")}'`).join(", ");
+}
+
+/**
+ * Текст роли и ход подготовки сессии по роли.
+ * Ход по роли не связан с проектом: ключ — исполнитель, роль и уточнение.
+ */
+function roleTablesSql(roles: string): string {
+  return `
+    CREATE TABLE IF NOT EXISTS role_texts (
+      role TEXT PRIMARY KEY CHECK (role IN (${roles})),
+      body TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS role_preparation_notes (
+      id TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK (role IN (${roles})),
+      executor_id TEXT NOT NULL,
+      configuration TEXT NOT NULL DEFAULT '',
+      knowledge_area TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS role_preparation_notes_key
+      ON role_preparation_notes(role, executor_id, configuration, knowledge_area);
+  `;
 }
 
 /** Схема хранилища. Повторный запуск не трогает уже записанные строки. */
@@ -133,9 +158,10 @@ function schemaSql(): string {
 
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
-      case_id TEXT NOT NULL REFERENCES cases(id),
-      dossier_id TEXT NOT NULL REFERENCES dossiers(id),
-      side TEXT NOT NULL CHECK (side IN (${sides})),
+      kind TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project', 'role')),
+      case_id TEXT REFERENCES cases(id),
+      dossier_id TEXT REFERENCES dossiers(id),
+      side TEXT CHECK (side IS NULL OR side IN (${sides})),
       character_name TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN (${roles})),
       executor_id TEXT NOT NULL,
@@ -143,12 +169,17 @@ function schemaSql(): string {
       status TEXT NOT NULL CHECK (status IN ('open', 'finished')),
       review TEXT,
       created_at TEXT NOT NULL DEFAULT '',
-      review_facts TEXT NOT NULL DEFAULT ''
+      review_facts TEXT NOT NULL DEFAULT '',
+      configuration TEXT NOT NULL DEFAULT '',
+      knowledge_area TEXT NOT NULL DEFAULT '',
+      must_ask TEXT NOT NULL DEFAULT ''
     ) STRICT;
 
     CREATE UNIQUE INDEX IF NOT EXISTS sessions_one_open
       ON sessions(case_id, role, executor_id)
-      WHERE status = 'open';
+      WHERE status = 'open' AND case_id IS NOT NULL;
+
+    ${roleTablesSql(roles)}
 
     CREATE TABLE IF NOT EXISTS session_files (
       id TEXT PRIMARY KEY,
@@ -459,6 +490,62 @@ function ensureSessionShape(database: DatabaseSync): void {
   }
 }
 
+/**
+ * Прежняя сессия всегда проектная.
+ * Перенос делает проект и досье необязательными и добавляет вид, уточнение и вопросы.
+ * Строки сессий остаются.
+ */
+function ensureSessionKindShape(database: DatabaseSync): void {
+  const rows = database.prepare("PRAGMA table_info(sessions)").all() as Row[];
+  if (rows.length === 0) {
+    return;
+  }
+  const names = new Set(rows.map((row) => textColumn(row, "name")));
+  if (names.has("kind")) {
+    return;
+  }
+  database.exec("PRAGMA foreign_keys = OFF");
+  try {
+    inTransaction(database, () => {
+      database.exec(`
+        CREATE TABLE sessions_next (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project', 'role')),
+          case_id TEXT REFERENCES cases(id),
+          dossier_id TEXT REFERENCES dossiers(id),
+          side TEXT CHECK (side IS NULL OR side IN (${sqlTextList(SIDES)})),
+          character_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN (${sqlTextList(PERFORMER_ROLES)})),
+          executor_id TEXT NOT NULL,
+          key_id TEXT NOT NULL REFERENCES keys(id),
+          status TEXT NOT NULL CHECK (status IN ('open', 'finished')),
+          review TEXT,
+          created_at TEXT NOT NULL DEFAULT '',
+          review_facts TEXT NOT NULL DEFAULT '',
+          configuration TEXT NOT NULL DEFAULT '',
+          knowledge_area TEXT NOT NULL DEFAULT '',
+          must_ask TEXT NOT NULL DEFAULT ''
+        ) STRICT;
+        INSERT INTO sessions_next (
+          id, kind, case_id, dossier_id, side, character_name, role, executor_id, key_id,
+          status, review, created_at, review_facts, configuration, knowledge_area, must_ask
+        )
+        SELECT
+          id, 'project', case_id, dossier_id, side, character_name, role, executor_id, key_id,
+          status, review, created_at, review_facts, '', '', ''
+        FROM sessions;
+        DROP TABLE sessions;
+        ALTER TABLE sessions_next RENAME TO sessions;
+        CREATE UNIQUE INDEX sessions_one_open
+          ON sessions(case_id, role, executor_id)
+          WHERE status = 'open' AND case_id IS NOT NULL;
+      `);
+    });
+  } finally {
+    database.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
 /** Шаг миграции: номер версии после шага и перенос прежней формы. */
 interface StoreMigration {
   readonly version: number;
@@ -511,6 +598,13 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
     version: 6,
     apply(database) {
       addTextColumn(database, "sessions", "review_facts");
+    },
+  },
+  {
+    version: 7,
+    apply(database) {
+      ensureSessionKindShape(database);
+      database.exec(roleTablesSql(sqlTextList(PERFORMER_ROLES)));
     },
   },
 ];
