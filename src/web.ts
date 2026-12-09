@@ -2007,110 +2007,435 @@ function refuse(request: IncomingMessage, response: ServerResponse, status: numb
   response.end();
 }
 
-/** Отвечает на ключи, проекты и утверждение досье. Чужой Host и чужой Origin запись не открывают. */
-async function handle(server: Server, trainer: Trainer, request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const address = server.address();
-  const listenPort = address && typeof address === "object" ? address.port : undefined;
-  if (listenPort === undefined || !allowsHost(request.headers.host, listenPort)) {
-    refuse(request, response, 403);
-    return;
-  }
+function showOverview(trainer: Trainer, response: ServerResponse): void {
+  sendHtml(response, renderOverview(trainer));
+}
 
-  const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  const target = caseTarget(url.pathname);
-  const session = sessionTarget(url.pathname);
+function showKeys(trainer: Trainer, response: ServerResponse, url: URL): void {
+  sendHtml(
+    response,
+    renderKeys(
+      trainer.listKeys(),
+      trainer.proxyPreview(),
+      knownKeyError(url.searchParams.get("error")),
+      knownProxyError(url.searchParams.get("proxyError")),
+    ),
+  );
+}
 
-  if (request.method === "GET" && url.pathname === "/") {
-    sendHtml(response, renderOverview(trainer));
-    return;
-  }
+function showCases(trainer: Trainer, response: ServerResponse, url: URL): void {
+  sendHtml(response, renderCases(trainer, knownCaseError(url.searchParams.get("error"))));
+}
 
-  if (request.method === "GET" && url.pathname === "/keys") {
-    sendHtml(
-      response,
-      renderKeys(
-        trainer.listKeys(),
-        trainer.proxyPreview(),
-        knownKeyError(url.searchParams.get("error")),
-        knownProxyError(url.searchParams.get("proxyError")),
-      ),
-    );
-    return;
-  }
+function showSessions(trainer: Trainer, response: ServerResponse): void {
+  sendHtml(response, renderSessionIndex(trainer));
+}
 
-  if (request.method === "GET" && url.pathname === "/cases") {
-    sendHtml(response, renderCases(trainer, knownCaseError(url.searchParams.get("error"))));
-    return;
-  }
+function showReviews(trainer: Trainer, response: ServerResponse): void {
+  sendHtml(response, renderReviewIndex(trainer));
+}
 
-  if (request.method === "GET" && url.pathname === "/sessions") {
-    sendHtml(response, renderSessionIndex(trainer));
-    return;
-  }
+function showProfile(trainer: Trainer, response: ServerResponse): void {
+  sendHtml(response, renderProfilePage(trainer));
+}
 
-  if (request.method === "GET" && url.pathname === "/reviews") {
-    sendHtml(response, renderReviewIndex(trainer));
-    return;
-  }
-
-  if (request.method === "GET" && url.pathname === "/profile") {
-    sendHtml(response, renderProfilePage(trainer));
-    return;
-  }
-
-  if (request.method === "GET" && target && target.action === undefined) {
-    const item = trainer.readCase(target.id);
-    if (!item) {
-      refuse(request, response, 404);
-      return;
-    }
-    sendHtml(
-      response,
-      renderCase(
-        trainer,
-        item,
-        knownDraftError(url.searchParams.get("error")),
-        undefined,
-        knownSessionError(url.searchParams.get("sessionError")),
-        knownFileError(url.searchParams.get("fileError")),
-        knownAssignmentError(url.searchParams.get("assignmentError")),
-        chosenLayer(url.searchParams.get("layer")),
-      ),
-    );
-    return;
-  }
-
-  if (request.method === "GET" && session && session.action === undefined) {
-    const open = trainer.readSession(session.id);
-    if (!open) {
-      refuse(request, response, 404);
-      return;
-    }
-    const key = trainer.listKeys().find((item) => item.id === open.keyId);
-    const message = sessionFailureText(url.searchParams.get("error"), url.searchParams.get("detail"), key?.baseAddress);
-    sendHtml(
-      response,
-      renderSession(
-        trainer,
-        open,
-        message,
-        knownSpeechError(url.searchParams.get("speech"), url.searchParams.get("detail")),
-      ),
-    );
-    return;
-  }
-
-  if (request.method !== "POST") {
+function showCase(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  url: URL,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
     refuse(request, response, 404);
     return;
   }
+  sendHtml(
+    response,
+    renderCase(
+      trainer,
+      item,
+      knownDraftError(url.searchParams.get("error")),
+      undefined,
+      knownSessionError(url.searchParams.get("sessionError")),
+      knownFileError(url.searchParams.get("fileError")),
+      knownAssignmentError(url.searchParams.get("assignmentError")),
+      chosenLayer(url.searchParams.get("layer")),
+    ),
+  );
+}
 
-  if (!allowsFormPost(request.headers.origin, listenPort)) {
-    refuse(request, response, 403);
+function showSession(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  sessionId: string,
+  url: URL,
+): void {
+  const open = trainer.readSession(sessionId);
+  if (!open) {
+    refuse(request, response, 404);
     return;
   }
+  const key = trainer.listKeys().find((item) => item.id === open.keyId);
+  const message = sessionFailureText(url.searchParams.get("error"), url.searchParams.get("detail"), key?.baseAddress);
+  sendHtml(
+    response,
+    renderSession(
+      trainer,
+      open,
+      message,
+      knownSpeechError(url.searchParams.get("speech"), url.searchParams.get("detail")),
+    ),
+  );
+}
 
-  const limit = target?.action === "file" ? FILE_BODY_LIMIT : url.pathname === "/keys" ? KEY_BODY_LIMIT : TEXT_BODY_LIMIT;
+function saveProxyForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  const act = fields.get("act");
+  if (act === "clear") {
+    const cleared = trainer.clearProxy();
+    redirect(response, cleared.ok ? "/keys" : `/keys?proxyError=${cleared.reason}`);
+    return;
+  }
+  const saved = trainer.saveProxy({ proxyUrl: fields.get("proxyUrl") ?? "" });
+  redirect(response, saved.ok ? "/keys" : `/keys?proxyError=${saved.reason}`);
+}
+
+function saveKeyForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  const saved = trainer.saveKey({
+    protocol: fields.get("protocol") ?? "",
+    baseAddress: fields.get("baseAddress") ?? "",
+    modelName: fields.get("modelName") ?? "",
+    secret: fields.get("secret") ?? "",
+  });
+  redirect(response, saved.ok ? "/keys" : `/keys?error=${saved.reason}`);
+}
+
+function saveProfileForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  trainer.saveProfile({
+    resume: fields.get("resume") ?? "",
+    portfolio: fields.get("portfolio") ?? "",
+    cases: fields.get("cases") ?? "",
+  });
+  redirect(response, "/profile");
+}
+
+function saveCustomerForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  const saved = trainer.saveCase({
+    customerName: fields.get("customerName") ?? "",
+    title: fields.get("title") ?? "",
+    characters: characterLines(fields.get("characters") ?? ""),
+  });
+  redirect(response, saved.ok ? casePath(saved.caseRecord.id) : `/cases?error=${saved.reason}`);
+}
+
+function saveCaseForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+  const saved = trainer.addCase({
+    customerId: fields.get("customerId") ?? "",
+    title: fields.get("title") ?? "",
+    characters: characterLines(fields.get("characters") ?? ""),
+  });
+  redirect(response, saved.ok ? casePath(saved.caseRecord.id) : `/cases?error=${saved.reason}`);
+}
+
+function setPortfolioForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  const sent = fields.get("sent");
+  if (sent === "1" || sent === "0") {
+    trainer.setPortfolioSent(item.id, sent === "1");
+  }
+  redirect(response, casePath(item.id));
+}
+
+function saveAssignmentForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  const executorId = fields.get("executorId") ?? "";
+  const act = fields.get("act");
+  if (act === "assign") {
+    const assigned = trainer.assignExecutor({ executorId, caseId: item.id });
+    redirect(
+      response,
+      assigned.ok ? casePath(item.id) : `${casePath(item.id)}?assignmentError=${assigned.reason}`,
+    );
+    return;
+  }
+  if (act === "revoke") {
+    const revoked = trainer.revokeAssignment({ executorId, caseId: item.id });
+    redirect(
+      response,
+      revoked.ok ? casePath(item.id) : `${casePath(item.id)}?assignmentError=${revoked.reason}`,
+    );
+    return;
+  }
+  redirect(response, casePath(item.id));
+}
+
+function savePreparationForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  const entry = trainer.readPreparationEntry((fields.get("entryId") ?? "").trim());
+  const act = fields.get("act");
+  if (entry && entry.caseId === item.id && entry.executorId === "владелец") {
+    if (act === "dismiss") {
+      trainer.dismissPreparation(entry.id);
+    }
+    if (act === "accept") {
+      trainer.acceptProposal(entry.id);
+    }
+  }
+  redirect(response, casePath(item.id));
+}
+
+async function draftDossierForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): Promise<void> {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  const paste = { ...layersFrom(fields), keyId: fields.get("keyId") ?? "" };
+  if (wantsStream(request.headers.accept)) {
+    await streamDraft(response, trainer, item, paste);
+    return;
+  }
+  const drafted = await trainer.draftDossier({ caseId: item.id, ...paste });
+  if (!drafted.ok) {
+    const baseAddress = trainer.listKeys().find((key) => key.id === paste.keyId)?.baseAddress;
+    sendHtml(response, renderCase(trainer, item, draftFailureText(drafted, baseAddress), paste));
+    return;
+  }
+  sendHtml(response, renderDraft(item, drafted.draft));
+}
+
+function approveDossierForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  if (!item) {
+    refuse(request, response, 404);
+    return;
+  }
+  const approved = trainer.approveDossier({ caseId: item.id, ...layersFrom(fields) });
+  if (!approved.ok) {
+    if (approved.reason === "missing") {
+      refuse(request, response, 404);
+      return;
+    }
+    sendHtml(response, renderDraft(item, layersFrom(fields), APPROVE_ERROR[approved.reason]));
+    return;
+  }
+  redirect(response, casePath(item.id));
+}
+
+function openSessionForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  caseId: string,
+  fields: URLSearchParams,
+): void {
+  const item = trainer.readCase(caseId);
+  const dossier = item ? trainer.readApprovedDossier(item.id) : undefined;
+  if (!item || !dossier) {
+    refuse(request, response, 404);
+    return;
+  }
+  const side = (fields.get("side") ?? "").trim();
+  if (side !== "заказчик" && side !== "внутренняя команда") {
+    redirect(response, `${casePath(item.id)}?sessionError=side`);
+    return;
+  }
+  const character = (fields.get("character") ?? "").trim();
+  const voices: readonly string[] = side === "заказчик" ? customerVoices(item.characters) : INTERNAL_VOICES;
+  if (!voices.includes(character)) {
+    redirect(response, `${casePath(item.id)}?sessionError=${side === "заказчик" ? "character" : "voice"}`);
+    return;
+  }
+  const opened = trainer.openSession({
+    caseId: item.id,
+    dossierId: dossier.id,
+    side,
+    character,
+    role: fields.get("role") ?? "",
+    executorId: OWNER_EXECUTOR_ID,
+    keyId: fields.get("keyId") ?? "",
+  });
+  redirect(response, opened.ok ? `/sessions/${encodeURIComponent(opened.session.id)}` : `${casePath(item.id)}?sessionError=${opened.reason}`);
+}
+
+async function startOpeningQuestion(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  sessionId: string,
+): Promise<void> {
+  const open = trainer.readSession(sessionId);
+  if (!open) {
+    refuse(request, response, 404);
+    return;
+  }
+  await speak(request, response, (signal) => trainer.openingQuestion(open.id, signal));
+}
+
+async function finishSessionForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  sessionId: string,
+): Promise<void> {
+  const current = trainer.readSession(sessionId);
+  if (!current) {
+    refuse(request, response, 404);
+    return;
+  }
+  const finished = await trainer.finishSession(current.id);
+  const detail = !finished.ok && finished.reason === "model" && finished.detail ? `&detail=${finished.detail}` : "";
+  redirect(
+    response,
+    finished.ok || finished.reason === "finished"
+      ? `/sessions/${encodeURIComponent(current.id)}`
+      : `/sessions/${encodeURIComponent(current.id)}?error=${finished.reason}${detail}`,
+  );
+}
+
+async function replyForm(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  sessionId: string,
+  fields: URLSearchParams,
+): Promise<void> {
+  const open = trainer.readSession(sessionId);
+  if (!open) {
+    refuse(request, response, 404);
+    return;
+  }
+  const line = fields.get("line") ?? "";
+  if (wantsStream(request.headers.accept)) {
+    await speak(request, response, (signal) => trainer.reply(open.id, line, signal));
+    return;
+  }
+  let failureReason: "timeout" | "model" | "missing" | "secret" | undefined;
+  let failureDetail: string | undefined;
+  for await (const event of trainer.reply(open.id, line)) {
+    if (event.kind === "failure") {
+      failureReason = event.reason;
+      failureDetail = event.detail;
+    }
+  }
+  const query = failureReason
+    ? `?speech=${failureReason}${failureDetail ? `&detail=${failureDetail}` : ""}`
+    : "";
+  redirect(response, `/sessions/${encodeURIComponent(open.id)}${query}`);
+}
+
+type PageHandler = (trainer: Trainer, response: ServerResponse, url: URL) => void;
+
+const pages = new Map<string, PageHandler>([
+  ["/", showOverview],
+  ["/keys", showKeys],
+  ["/cases", showCases],
+  ["/sessions", showSessions],
+  ["/reviews", showReviews],
+  ["/profile", showProfile],
+]);
+
+function handleGet(trainer: Trainer, request: IncomingMessage, response: ServerResponse, url: URL): void {
+  const page = pages.get(url.pathname);
+  if (page) {
+    return page(trainer, response, url);
+  }
+  const target = caseTarget(url.pathname);
+  if (target && target.action === undefined) {
+    return showCase(trainer, request, response, target.id, url);
+  }
+  const session = sessionTarget(url.pathname);
+  if (session && session.action === undefined) {
+    return showSession(trainer, request, response, session.id, url);
+  }
+  refuse(request, response, 404);
+}
+
+type FormHandler = (trainer: Trainer, response: ServerResponse, fields: URLSearchParams) => void;
+
+const forms = new Map<string, FormHandler>([
+  ["/proxy", saveProxyForm],
+  ["/keys", saveKeyForm],
+  ["/profile", saveProfileForm],
+  ["/customers", saveCustomerForm],
+  ["/cases", saveCaseForm],
+]);
+
+type ScopedFormHandler = (
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  id: string,
+  fields: URLSearchParams,
+) => void | Promise<void>;
+
+const caseForms: Record<Exclude<CaseAction, "file">, ScopedFormHandler> = {
+  portfolio: setPortfolioForm,
+  assignment: saveAssignmentForm,
+  preparation: savePreparationForm,
+  draft: draftDossierForm,
+  approve: approveDossierForm,
+  session: openSessionForm,
+};
+
+const sessionForms: Record<SessionAction, ScopedFormHandler> = {
+  opening: startOpeningQuestion,
+  finish: finishSessionForm,
+  ask: replyForm,
+};
+
+async function handlePost(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+): Promise<void> {
+  const target = caseTarget(pathname);
+  const limit = target?.action === "file" ? FILE_BODY_LIMIT : pathname === "/keys" ? KEY_BODY_LIMIT : TEXT_BODY_LIMIT;
   let raw: Buffer;
   try {
     raw = await readRawBody(request, limit);
@@ -2125,252 +2450,43 @@ async function handle(server: Server, trainer: Trainer, request: IncomingMessage
   }
 
   if (target?.action === "file") {
-    await receiveProjectFile(trainer, response, target.id, raw, request.headers["content-type"] ?? "");
-    return;
+    return receiveProjectFile(trainer, response, target.id, raw, request.headers["content-type"] ?? "");
   }
-
   const fields = new URLSearchParams(raw.toString("utf8"));
 
-  if (session?.action === "opening") {
-    const open = trainer.readSession(session.id);
-    if (!open) {
-      refuse(request, response, 404);
-      return;
-    }
-    await speak(request, response, (signal) => trainer.openingQuestion(open.id, signal));
-    return;
+  const form = forms.get(pathname);
+  if (form) {
+    return form(trainer, response, fields);
   }
-
-  if (url.pathname === "/proxy") {
-    const act = fields.get("act");
-    if (act === "clear") {
-      const cleared = trainer.clearProxy();
-      redirect(response, cleared.ok ? "/keys" : `/keys?proxyError=${cleared.reason}`);
-      return;
-    }
-    const saved = trainer.saveProxy({ proxyUrl: fields.get("proxyUrl") ?? "" });
-    redirect(response, saved.ok ? "/keys" : `/keys?proxyError=${saved.reason}`);
-    return;
+  if (target?.action) {
+    return caseForms[target.action](trainer, request, response, target.id, fields);
   }
-
-  if (url.pathname === "/keys") {
-    const saved = trainer.saveKey({
-      protocol: fields.get("protocol") ?? "",
-      baseAddress: fields.get("baseAddress") ?? "",
-      modelName: fields.get("modelName") ?? "",
-      secret: fields.get("secret") ?? "",
-    });
-    redirect(response, saved.ok ? "/keys" : `/keys?error=${saved.reason}`);
-    return;
+  const session = sessionTarget(pathname);
+  if (session?.action) {
+    return sessionForms[session.action](trainer, request, response, session.id, fields);
   }
-
-  if (url.pathname === "/profile") {
-    trainer.saveProfile({
-      resume: fields.get("resume") ?? "",
-      portfolio: fields.get("portfolio") ?? "",
-      cases: fields.get("cases") ?? "",
-    });
-    redirect(response, "/profile");
-    return;
-  }
-
-  if (url.pathname === "/customers") {
-    const saved = trainer.saveCase({
-      customerName: fields.get("customerName") ?? "",
-      title: fields.get("title") ?? "",
-      characters: characterLines(fields.get("characters") ?? ""),
-    });
-    redirect(response, saved.ok ? casePath(saved.caseRecord.id) : `/cases?error=${saved.reason}`);
-    return;
-  }
-
-  if (url.pathname === "/cases") {
-    const saved = trainer.addCase({
-      customerId: fields.get("customerId") ?? "",
-      title: fields.get("title") ?? "",
-      characters: characterLines(fields.get("characters") ?? ""),
-    });
-    redirect(response, saved.ok ? casePath(saved.caseRecord.id) : `/cases?error=${saved.reason}`);
-    return;
-  }
-
-  if (target?.action === "portfolio") {
-    const item = trainer.readCase(target.id);
-    if (!item) {
-      refuse(request, response, 404);
-      return;
-    }
-    const sent = fields.get("sent");
-    if (sent === "1" || sent === "0") {
-      trainer.setPortfolioSent(item.id, sent === "1");
-    }
-    redirect(response, casePath(item.id));
-    return;
-  }
-
-  if (target?.action === "assignment") {
-    const item = trainer.readCase(target.id);
-    if (!item) {
-      refuse(request, response, 404);
-      return;
-    }
-    const executorId = fields.get("executorId") ?? "";
-    const act = fields.get("act");
-    if (act === "assign") {
-      const assigned = trainer.assignExecutor({ executorId, caseId: item.id });
-      redirect(
-        response,
-        assigned.ok ? casePath(item.id) : `${casePath(item.id)}?assignmentError=${assigned.reason}`,
-      );
-      return;
-    }
-    if (act === "revoke") {
-      const revoked = trainer.revokeAssignment({ executorId, caseId: item.id });
-      redirect(
-        response,
-        revoked.ok ? casePath(item.id) : `${casePath(item.id)}?assignmentError=${revoked.reason}`,
-      );
-      return;
-    }
-    redirect(response, casePath(item.id));
-    return;
-  }
-
-  if (target?.action === "preparation") {
-    const item = trainer.readCase(target.id);
-    if (!item) {
-      refuse(request, response, 404);
-      return;
-    }
-    const entry = trainer.readPreparationEntry((fields.get("entryId") ?? "").trim());
-    const act = fields.get("act");
-    if (entry && entry.caseId === item.id && entry.executorId === "владелец") {
-      if (act === "dismiss") {
-        trainer.dismissPreparation(entry.id);
-      }
-      if (act === "accept") {
-        trainer.acceptProposal(entry.id);
-      }
-    }
-    redirect(response, casePath(item.id));
-    return;
-  }
-
-  if (target?.action === "draft") {
-    const item = trainer.readCase(target.id);
-    if (!item) {
-      refuse(request, response, 404);
-      return;
-    }
-    const paste = { ...layersFrom(fields), keyId: fields.get("keyId") ?? "" };
-    if (wantsStream(request.headers.accept)) {
-      await streamDraft(response, trainer, item, paste);
-      return;
-    }
-    const drafted = await trainer.draftDossier({ caseId: item.id, ...paste });
-    if (!drafted.ok) {
-      const baseAddress = trainer.listKeys().find((key) => key.id === paste.keyId)?.baseAddress;
-      sendHtml(response, renderCase(trainer, item, draftFailureText(drafted, baseAddress), paste));
-      return;
-    }
-    sendHtml(response, renderDraft(item, drafted.draft));
-    return;
-  }
-
-  if (target?.action === "approve") {
-    const item = trainer.readCase(target.id);
-    if (!item) {
-      refuse(request, response, 404);
-      return;
-    }
-    const approved = trainer.approveDossier({ caseId: item.id, ...layersFrom(fields) });
-    if (!approved.ok) {
-      if (approved.reason === "missing") {
-        refuse(request, response, 404);
-        return;
-      }
-      sendHtml(response, renderDraft(item, layersFrom(fields), APPROVE_ERROR[approved.reason]));
-      return;
-    }
-    redirect(response, casePath(item.id));
-    return;
-  }
-
-  if (target?.action === "session") {
-    const item = trainer.readCase(target.id);
-    const dossier = item ? trainer.readApprovedDossier(item.id) : undefined;
-    if (!item || !dossier) {
-      refuse(request, response, 404);
-      return;
-    }
-    const side = (fields.get("side") ?? "").trim();
-    if (side !== "заказчик" && side !== "внутренняя команда") {
-      redirect(response, `${casePath(item.id)}?sessionError=side`);
-      return;
-    }
-    const character = (fields.get("character") ?? "").trim();
-    const voices: readonly string[] = side === "заказчик" ? customerVoices(item.characters) : INTERNAL_VOICES;
-    if (!voices.includes(character)) {
-      redirect(response, `${casePath(item.id)}?sessionError=${side === "заказчик" ? "character" : "voice"}`);
-      return;
-    }
-    const opened = trainer.openSession({
-      caseId: item.id,
-      dossierId: dossier.id,
-      side,
-      character,
-      role: fields.get("role") ?? "",
-      executorId: OWNER_EXECUTOR_ID,
-      keyId: fields.get("keyId") ?? "",
-    });
-    redirect(response, opened.ok ? `/sessions/${encodeURIComponent(opened.session.id)}` : `${casePath(item.id)}?sessionError=${opened.reason}`);
-    return;
-  }
-
-  if (session?.action === "finish") {
-    const current = trainer.readSession(session.id);
-    if (!current) {
-      refuse(request, response, 404);
-      return;
-    }
-    const finished = await trainer.finishSession(current.id);
-    const detail = !finished.ok && finished.reason === "model" && finished.detail ? `&detail=${finished.detail}` : "";
-    redirect(
-      response,
-      finished.ok || finished.reason === "finished"
-        ? `/sessions/${encodeURIComponent(current.id)}`
-        : `/sessions/${encodeURIComponent(current.id)}?error=${finished.reason}${detail}`,
-    );
-    return;
-  }
-
-  if (session?.action === "ask") {
-    const open = trainer.readSession(session.id);
-    if (!open) {
-      refuse(request, response, 404);
-      return;
-    }
-    const line = fields.get("line") ?? "";
-    if (wantsStream(request.headers.accept)) {
-      await speak(request, response, (signal) => trainer.reply(open.id, line, signal));
-      return;
-    }
-    let failureReason: "timeout" | "model" | "missing" | "secret" | undefined;
-    let failureDetail: string | undefined;
-    for await (const event of trainer.reply(open.id, line)) {
-      if (event.kind === "failure") {
-        failureReason = event.reason;
-        failureDetail = event.detail;
-      }
-    }
-    const query = failureReason
-      ? `?speech=${failureReason}${failureDetail ? `&detail=${failureDetail}` : ""}`
-      : "";
-    redirect(response, `/sessions/${encodeURIComponent(open.id)}${query}`);
-    return;
-  }
-
   refuse(request, response, 404);
+}
+
+/** Проверяет адрес установки и направляет запрос на страницу или действие формы. */
+async function handle(server: Server, trainer: Trainer, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const address = server.address();
+  const listenPort = address && typeof address === "object" ? address.port : undefined;
+  if (listenPort === undefined || !allowsHost(request.headers.host, listenPort)) {
+    return refuse(request, response, 403);
+  }
+
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  if (request.method === "GET") {
+    return handleGet(trainer, request, response, url);
+  }
+  if (request.method !== "POST") {
+    return refuse(request, response, 404);
+  }
+  if (!allowsFormPost(request.headers.origin, listenPort)) {
+    return refuse(request, response, 403);
+  }
+  return handlePost(trainer, request, response, url.pathname);
 }
 
 /**
