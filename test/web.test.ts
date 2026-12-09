@@ -3641,6 +3641,43 @@ test("скринридер называет оболочку, а диалоги 
   }
 });
 
+test("неизвестные страницы и действия возвращают 404 после проверок запроса", async () => {
+  const trainer = start(tempDirectory());
+  const server = await startWeb(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    for (const path of ["/нет-страницы", "/cases/project/unknown", "/sessions/session/unknown"]) {
+      const page = await fetch(base + path);
+      assert.equal(page.status, 404, path);
+      assert.equal(await page.text(), "");
+
+      const form = await fetch(base + path, {
+        method: "POST",
+        headers: { origin: base },
+        body: new URLSearchParams({ title: "Новый проект" }),
+      });
+      assert.equal(form.status, 404, path);
+      assert.equal(await form.text(), "");
+    }
+    const outside = await fetch(`${base}/нет-страницы`, {
+      method: "POST",
+      headers: { origin: "https://example.test" },
+      body: new URLSearchParams({ title: "Новый проект" }),
+    });
+    assert.equal(outside.status, 403);
+    const oversized = await fetch(`${base}/нет-страницы`, {
+      method: "POST",
+      headers: { origin: base },
+      body: "x".repeat(TEXT_BODY_LIMIT + 1),
+    });
+    assert.equal(oversized.status, 413);
+    assert.deepEqual(trainer.listCases(), []);
+  } finally {
+    await close(server);
+  }
+});
+
 test("битый процент в адресе проекта и сессии отвечает 404", async () => {
   const trainer = start(tempDirectory());
   const saved = trainer.saveCase({ customerName: "Север", title: "Битый адрес", characters: [] });
