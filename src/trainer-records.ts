@@ -204,7 +204,7 @@ export function trainerRecords(database: DatabaseSync, databaseFile: string) {
     }
     const stored = readStoredKey(row, databaseFile);
     const secret = revealSecret(stored.secret);
-    if (secret === undefined) {
+    if (!secret) {
       return { unreadable: true };
     }
     return { key: { ...stored, secret } };

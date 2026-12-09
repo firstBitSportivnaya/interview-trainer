@@ -87,7 +87,7 @@ function stopWorker(): void {
 process.once("beforeExit", stopWorker);
 
 /** Ответ средств ОС. undefined — отказ, и этот отказ секретом не становится. */
-function exchange(op: "SEAL" | "OPEN", payload: string): string | undefined {
+function exchange(op: "SEAL" | "OPEN" | "DELETE", payload: string): string | undefined {
   const current = ensureWorker();
   Atomics.store(current.meta, 0, 0);
   current.worker.postMessage({ op, payload });
@@ -222,4 +222,28 @@ export function openSecret(stored: string): string | undefined {
     return Buffer.from(opened, "base64").toString("utf8");
   }
   return undefined;
+}
+
+/**
+ * Убирает секрет, который лежит вне хранилища.
+ * macOS держит секрет в keychain, а в колонке только ссылку: без удаления item
+ * секрет остаётся на машине после того, как запись убрали.
+ * Windows и Linux держат свёрток в самой колонке: убрать её — и секрета нет.
+ * false — средства ОС не ответили; вызывающий оставляет ссылку и повторяет.
+ */
+export function removeSecret(stored: string): boolean {
+  if (stored === "") {
+    return true;
+  }
+  if (!stored.startsWith(KEYCHAIN_PREFIX)) {
+    return true;
+  }
+  if (process.platform !== "darwin") {
+    return true;
+  }
+  try {
+    return exchange("DELETE", stored.slice(KEYCHAIN_PREFIX.length)) !== undefined;
+  } catch {
+    return false;
+  }
 }

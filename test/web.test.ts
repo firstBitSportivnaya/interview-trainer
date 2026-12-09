@@ -331,6 +331,24 @@ test("ошибка записи не останавливает веб", async (
     listAssignments() {
       return [];
     },
+    deleteCustomer() {
+      return { ok: false, reason: "missing" };
+    },
+    deleteCase() {
+      return { ok: false, reason: "missing" };
+    },
+    deleteKey() {
+      return { ok: false, reason: "missing" };
+    },
+    deleteSourceFile() {
+      return { ok: false, reason: "missing" };
+    },
+    listDossiers() {
+      return [];
+    },
+    deleteDossier() {
+      return { ok: false, reason: "missing" };
+    },
   });
 
   try {

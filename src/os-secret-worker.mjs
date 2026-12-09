@@ -151,6 +151,11 @@ function run(argv) {
     var encoded = $.NSString.alloc.initWithUTF8String(String(text)).dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0);
     return "OK " + ObjC.unwrap(encoded);
   }
+  if (op === "DELETE") {
+    var removed = $.SecItemDelete(query);
+    var code = Number(removed);
+    return code === 0 || code === -25300 ? "OK " : "ERR";
+  }
   var raw = $.NSString.alloc.initWithDataEncoding(
     $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile,
     $.NSUTF8StringEncoding

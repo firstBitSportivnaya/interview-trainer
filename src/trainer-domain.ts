@@ -19,13 +19,17 @@ export type SaveKeyResult =
 /** Отказ записать прокси установки: адрес не http(s) или записывает не владелец. */
 export type SaveProxyResult = { ok: true } | { ok: false; reason: "address" | "forbidden" };
 
-/** Ключ, который можно показать. Хвост секрета виден, только если секрет длиннее четырёх знаков. */
+/**
+ * Ключ, который можно показать. Хвост секрета виден, только если секрет длиннее четырёх знаков.
+ * secretRemoved: секрет удалён, имя осталось в истории завершённых сессий.
+ */
 export type KeySummary = {
   id: string;
   protocol: Protocol;
   baseAddress: string;
   modelName: string;
   secretPreview: string;
+  secretRemoved: boolean;
 };
 
 /** Роль исполнителя из каталога первой версии. */
@@ -264,6 +268,27 @@ export type AssignExecutorResult =
 export type RevokeAssignmentResult =
   | { ok: true }
   | { ok: false; reason: "incomplete" | "missing" | "forbidden" };
+
+/**
+ * Отказ удалить запись установки.
+ * referenced — у заказчика есть проекты, sessions — у проекта есть сессии,
+ * current — версия досье текущая, used — с версией открывали сессию.
+ */
+export type DeleteRecordResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: "missing" | "forbidden" | "referenced" | "sessions" | "current" | "used";
+    };
+
+/**
+ * Отказ удалить ключ.
+ * open — ключ нужен открытой сессии. secret — средства ОС не убрали секрет из keychain.
+ * Секрет использованного ключа снимается, неиспользованный исчезает.
+ */
+export type DeleteKeyResult =
+  | { ok: true; removed: "key" | "secret" }
+  | { ok: false; reason: "missing" | "forbidden" | "open" | "secret" };
 
 /** Ход подготовки одной тройки «проект + роль исполнителя + исполнитель». */
 export type PreparationRecord = {
