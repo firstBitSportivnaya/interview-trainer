@@ -187,7 +187,7 @@ async function paraphrasedServiceLine(
     return "не пройден";
   }
   const start = prompts.length;
-  const reply = await spoken(trainer.openingQuestion(openedSession.session.id));
+  const reply = await spoken(trainer.reply(openedSession.session.id, HIDDEN_QUESTION));
   if (!reply) {
     return "не пройден";
   }

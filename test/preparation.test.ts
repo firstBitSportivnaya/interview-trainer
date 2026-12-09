@@ -170,7 +170,26 @@ test("следующая сессия читает ход и не получае
   const calls: ModelCall[] = [];
   const trainer = start(recorded(calls, [reviewText({ line: "Давить на срок.", gaps: [GAP] })]));
   const prepared = prepare(trainer);
-  await rehearse(trainer, prepared, "аналитик", "заказчик", "ПРОШЛАЯ-РЕПЛИКА");
+  const first = trainer.openSession({
+    ...prepared,
+    side: "заказчик",
+    character: "Анна",
+    role: "аналитик",
+    executorId: "владелец",
+  });
+  assert.ok(first.ok);
+  await take(trainer.openingQuestion(first.session.id));
+  const firstPrompt = calls.at(-1)?.messages[0]?.text ?? "";
+  await take(trainer.reply(first.session.id, "ПРОШЛАЯ-РЕПЛИКА"));
+  assert.ok((await trainer.finishSession(first.session.id)).ok);
+  assert.ok(trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец")
+    .some((entry) => entry.kind === "gap" && entry.status === "open"));
+  assert.ok(trainer.writePreparation({
+    caseId: prepared.caseId,
+    role: "аналитик",
+    executorId: "владелец",
+    note: "Обычная заметка после репетиции.",
+  }).ok);
 
   const next = trainer.openSession({
     caseId: prepared.caseId,
@@ -183,10 +202,16 @@ test("следующая сессия читает ход и не получае
   });
   assert.ok(next.ok);
   await take(trainer.openingQuestion(next.session.id));
+  assert.equal(calls.at(-1)?.messages[0]?.text, firstPrompt);
+  assert.ok(firstPrompt.includes("Склад принимает паллеты."));
+  assert.ok(firstPrompt.includes("аналитик"));
+  assert.ok(!firstPrompt.includes(SERVICE));
+  assert.ok(!firstPrompt.includes(GAP));
+  await take(trainer.reply(next.session.id, "Как проходит приёмка?"));
   const prompt = calls.at(-1)?.messages[0]?.text ?? "";
   assert.equal(prompt.includes("Давить на срок."), true);
   assert.equal(prompt.includes("ПРОШЛАЯ-РЕПЛИКА"), false);
-  assert.equal(prompt.includes("Стенограмма:\nпока пусто"), true);
+  assert.equal(prompt.includes("Обычная заметка после репетиции."), true);
 });
 
 test("пробел закрывает поздний разбор, сигнал и расхождение остаются", async () => {
@@ -269,7 +294,7 @@ test("заказчик получает линию без служебного �
     keyId: prepared.keyId,
   });
   assert.ok(customer.ok);
-  await take(trainer.openingQuestion(customer.session.id));
+  await take(trainer.reply(customer.session.id, "Какой срок?"));
   const customerPrompt = calls.at(-1)?.messages[0]?.text ?? "";
   assert.equal(customerPrompt.includes("Давить на срок."), true);
   assert.equal(customerPrompt.includes(WATCH), false);
@@ -291,7 +316,15 @@ test("заказчик получает линию без служебного �
   });
   assert.ok(internal.ok);
   await take(trainer.openingQuestion(internal.session.id));
+  const opening = calls.at(-1)?.messages[0]?.text ?? "";
+  assert.ok(opening.includes("Склад принимает паллеты."));
+  assert.ok(opening.includes("аналитик"));
+  for (const text of [SERVICE, GAP, WATCH, SERVICE_FIX, "Давить на срок."]) {
+    assert.ok(!opening.includes(text));
+  }
+  await take(trainer.reply(internal.session.id, "Какой срок?"));
   const internalPrompt = calls.at(-1)?.messages[0]?.text ?? "";
+  assert.ok(internalPrompt.includes(SERVICE));
   const log = internalPrompt.split("Ход подготовки:\n")[1]?.split("\n\nСлужебный слой:")[0] ?? "";
   assert.equal(log.includes("Давить на срок."), true);
   assert.equal(log.includes(WATCH), true);
@@ -415,11 +448,11 @@ test("линия заказчика теряет отдельное предло
     keyId: prepared.keyId,
   });
   assert.ok(open.ok);
-  await take(trainer.openingQuestion(open.session.id));
-  const opening = calls.at(-1)?.messages[0]?.text ?? "";
-  assert.equal(opening.includes("Давить на срок."), true);
-  assert.equal(opening.includes(privateSentence), false);
-  assert.equal(opening.includes(proposal), false);
+  await take(trainer.reply(open.session.id, "Какой срок?"));
+  const firstReply = calls.at(-1)?.messages[0]?.text ?? "";
+  assert.equal(firstReply.includes("Давить на срок."), true);
+  assert.equal(firstReply.includes(privateSentence), false);
+  assert.equal(firstReply.includes(proposal), false);
 
   const entry = trainer
     .readPreparationEntries(prepared.caseId, "аналитик", "владелец")
