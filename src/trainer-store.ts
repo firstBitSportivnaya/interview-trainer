@@ -1,0 +1,883 @@
+import {
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
+
+import { isSealedSecret, openSecret, sealSecret } from "./os-secret.ts";
+import { isProtocol, OWNER_EXECUTOR_ID, PERFORMER_ROLES, type Protocol, SIDES } from "./trainer-domain.ts";
+
+export type StoredKey = {
+  id: string;
+  protocol: Protocol;
+  baseAddress: string;
+  modelName: string;
+  secret: string;
+};
+
+export type Row = Record<string, SQLOutputValue>;
+
+const PLAINTEXT_VACUUM = "plaintext-vacuum";
+const LEGACY_KEYS = "keys.json";
+/** Снимок keys.json, уже снятый с пути, куда пишет прежний процесс. */
+const LEGACY_STAGING = "keys.json.migrating";
+const STORE_FILE = "store.sqlite";
+/** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
+export const STORE_VERSION = 6;
+const SQLITE_CONSTRAINT_UNIQUE = 2067;
+const SQLITE_NOTADB = 26;
+
+/** Собирает список SQL-литералов для CHECK. Значения каталога кавычек не содержат. */
+function sqlTextList(values: readonly string[]): string {
+  return values.map((value) => `'${value.replaceAll("'", "''")}'`).join(", ");
+}
+
+/** Схема хранилища. Повторный запуск не трогает уже записанные строки. */
+function schemaSql(): string {
+  const roles = sqlTextList(PERFORMER_ROLES);
+  const sides = sqlTextList(SIDES);
+  return `
+    CREATE TABLE IF NOT EXISTS customers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS cases (
+      id TEXT PRIMARY KEY,
+      customer_id TEXT NOT NULL REFERENCES customers(id),
+      title TEXT NOT NULL,
+      portfolio_sent INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS case_characters (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      name TEXT NOT NULL,
+      position INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS case_characters_case
+      ON case_characters(case_id, position);
+
+    CREATE TABLE IF NOT EXISTS profiles (
+      executor_id TEXT PRIMARY KEY,
+      resume TEXT NOT NULL,
+      portfolio TEXT NOT NULL,
+      cases_text TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS dossiers (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      material TEXT NOT NULL,
+      service_layer TEXT NOT NULL,
+      crib TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS source_files (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      name TEXT NOT NULL,
+      layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer', 'crib')),
+      extracted_text TEXT NOT NULL,
+      recognized INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS source_files_case
+      ON source_files(case_id);
+
+    CREATE TABLE IF NOT EXISTS source_places (
+      file_id TEXT NOT NULL REFERENCES source_files(id),
+      position INTEGER NOT NULL,
+      slide INTEGER NOT NULL CHECK (slide >= 1),
+      PRIMARY KEY (file_id, position)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS unread_files (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      name TEXT NOT NULL
+    ) STRICT;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS unread_files_case_name
+      ON unread_files(case_id, name);
+
+    CREATE TABLE IF NOT EXISTS keys (
+      id TEXT PRIMARY KEY,
+      protocol TEXT NOT NULL,
+      base_address TEXT NOT NULL,
+      model_name TEXT NOT NULL,
+      secret TEXT NOT NULL,
+      secret_tail TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS assignments (
+      executor_id TEXT NOT NULL,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      PRIMARY KEY (executor_id, case_id)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS store_flags (
+      name TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      dossier_id TEXT NOT NULL REFERENCES dossiers(id),
+      side TEXT NOT NULL CHECK (side IN (${sides})),
+      character_name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN (${roles})),
+      executor_id TEXT NOT NULL,
+      key_id TEXT NOT NULL REFERENCES keys(id),
+      status TEXT NOT NULL CHECK (status IN ('open', 'finished')),
+      review TEXT,
+      created_at TEXT NOT NULL DEFAULT '',
+      review_facts TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS sessions_one_open
+      ON sessions(case_id, role, executor_id)
+      WHERE status = 'open';
+
+    CREATE TABLE IF NOT EXISTS session_files (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id),
+      name TEXT NOT NULL,
+      layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer', 'crib')),
+      extracted_text TEXT NOT NULL,
+      recognized INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS session_files_session
+      ON session_files(session_id);
+
+    CREATE TABLE IF NOT EXISTS session_fragments (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id),
+      layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer')),
+      body TEXT NOT NULL,
+      vector TEXT NOT NULL,
+      model_name TEXT NOT NULL
+    ) STRICT;
+
+    ${FRAGMENT_CACHE_SQL}
+
+    CREATE INDEX IF NOT EXISTS session_fragments_session
+      ON session_fragments(session_id);
+
+    CREATE TABLE IF NOT EXISTS session_edges (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id),
+      layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer')),
+      body TEXT NOT NULL,
+      vector TEXT NOT NULL,
+      model_name TEXT NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS session_edges_session
+      ON session_edges(session_id);
+
+    CREATE TABLE IF NOT EXISTS preparation_notes (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      role TEXT NOT NULL CHECK (role IN (${roles})),
+      executor_id TEXT NOT NULL,
+      note TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS preparation_entries (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id),
+      role TEXT NOT NULL CHECK (role IN (${roles})),
+      executor_id TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('gap', 'watch', 'divergence', 'line', 'proposal')),
+      body TEXT NOT NULL,
+      layer TEXT CHECK (layer IS NULL OR layer IN ('material', 'serviceLayer')),
+      status TEXT NOT NULL CHECK (status IN ('open', 'closed', 'accepted'))
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS preparation_entries_triple
+      ON preparation_entries(case_id, role, executor_id);
+
+    CREATE TABLE IF NOT EXISTS transcript (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id),
+      ordinal INTEGER NOT NULL,
+      speaker TEXT NOT NULL CHECK (speaker IN ('персонаж', 'исполнитель')),
+      kind TEXT NOT NULL CHECK (kind IN ('вопрос', 'ответ', 'реплика')),
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS transcript_session
+      ON transcript(session_id, ordinal);
+
+    ${LATE_INDEXES_SQL}
+  `;
+}
+
+/**
+ * Индексы, которых не было у хранилищ прежней формы.
+ * Чтение проекта и хода подготовки шло запросом на каждую строку.
+ */
+const LATE_INDEXES_SQL = `
+  CREATE INDEX IF NOT EXISTS dossiers_case ON dossiers(case_id);
+  CREATE INDEX IF NOT EXISTS preparation_notes_triple
+    ON preparation_notes(case_id, role, executor_id);
+`;
+
+/**
+ * Кэш векторов по хешу текста файла и имени модели.
+ * Векторы чужой модели или изменившегося текста в поиск не входят.
+ */
+const FRAGMENT_CACHE_SQL = `
+  CREATE TABLE IF NOT EXISTS fragment_cache (
+    id TEXT PRIMARY KEY,
+    text_hash TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('fragment', 'edge')),
+    layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer')),
+    body TEXT NOT NULL,
+    vector TEXT NOT NULL
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS fragment_cache_key
+    ON fragment_cache(text_hash, model_name, kind);
+`;
+
+/** Хвост секрета для показа. Пишется при сохранении: список ключей секрет не расшифровывает. */
+export function keyTail(secret: string): string {
+  return secret.length > 4 ? secret.slice(-4) : "";
+}
+
+export function tailPreview(tail: string): string {
+  return tail ? `••••${tail}` : "••••";
+}
+
+export const PROXY_FLAG = "proxy";
+
+/** Адрес прокси: http или https и хост. Логин в строке допустим, в предпросмотр не входит. */
+export function proxyStored(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const url = new URL(trimmed);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === "") {
+      return undefined;
+    }
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Схема, хост и порт. Имя пользователя и пароль отбрасываются. */
+export function visibleProxy(value: string): string | undefined {
+  const stored = proxyStored(value);
+  if (!stored) {
+    return undefined;
+  }
+  const url = new URL(stored);
+  const port = url.port ? `:${url.port}` : "";
+  return `${url.protocol}//${url.hostname}${port}`;
+}
+
+/** Секрет из колонки. Открытый текст прошлого хранилища читается как есть, чужой свёрток — нет. */
+export function revealSecret(stored: string): string | undefined {
+  if (!isSealedSecret(stored)) {
+    return stored;
+  }
+  return openSecret(stored);
+}
+
+function isStoredKey(value: unknown): value is StoredKey {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const key = value as StoredKey;
+  return (
+    typeof key.id === "string" &&
+    isProtocol(key.protocol) &&
+    typeof key.baseAddress === "string" &&
+    typeof key.modelName === "string" &&
+    typeof key.secret === "string"
+  );
+}
+
+function isMissingFile(error: unknown): boolean {
+  return !!error && typeof error === "object" && "code" in error && error.code === "ENOENT";
+}
+
+/** Файл есть, но это не база. Такую копию старт не открывает и не переписывает. */
+function isNotDatabase(error: unknown): boolean {
+  return !!error && typeof error === "object" && "errcode" in error && error.errcode === SQLITE_NOTADB;
+}
+
+export function isUniqueConstraint(error: unknown): boolean {
+  return !!error && typeof error === "object" && "errcode" in error && error.errcode === SQLITE_CONSTRAINT_UNIQUE;
+}
+
+/** Берёт текстовую колонку. Число или NULL значит, что файл хранилища разошёлся со схемой. */
+export function textColumn(row: Row, column: string): string {
+  const value = row[column];
+  if (typeof value !== "string") {
+    throw new Error("Запись хранилища повреждена");
+  }
+  return value;
+}
+
+/** Берёт целое. Текст или NULL значит, что файл хранилища разошёлся со схемой. */
+export function integerColumn(row: Row, column: string): number {
+  const value = row[column];
+  if (typeof value !== "number") {
+    throw new Error("Запись хранилища повреждена");
+  }
+  return value;
+}
+
+/**
+ * Прежняя единственная строка профиля становится профилем владельца.
+ * Проекты, досье, сессии и ключи этот перенос не трогает.
+ */
+function ensureProfileShape(database: DatabaseSync): void {
+  const row = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'owner_profile'")
+    .get();
+  if (!row) {
+    return;
+  }
+  inTransaction(database, () => {
+    database
+      .prepare(
+        `INSERT OR IGNORE INTO profiles (executor_id, resume, portfolio, cases_text)
+         SELECT ?, resume, portfolio, cases_text FROM owner_profile`,
+      )
+      .run(OWNER_EXECUTOR_ID);
+    database.exec("DROP TABLE owner_profile");
+  });
+}
+
+/**
+ * Прежний индекс фрагментов не знал имя модели.
+ * Колонка добавляется пустой: старые векторы в текущий поиск не входят, строки сессий остаются.
+ */
+function ensureFragmentShape(database: DatabaseSync): void {
+  const rows = database.prepare("PRAGMA table_info(session_fragments)").all() as Row[];
+  if (rows.length === 0) {
+    return;
+  }
+  const names = new Set(rows.map((row) => textColumn(row, "name")));
+  if (!names.has("model_name")) {
+    database.exec("ALTER TABLE session_fragments ADD COLUMN model_name TEXT NOT NULL DEFAULT ''");
+  }
+}
+
+/**
+ * Прежний файл не был распознан с картинки.
+ * Колонка добавляется нулём: записанный текст остаётся, поиск его не теряет.
+ */
+function ensureRecognizedShape(database: DatabaseSync): void {
+  for (const table of ["source_files", "session_files"]) {
+    const rows = database.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+    if (rows.length === 0) {
+      continue;
+    }
+    const names = new Set(rows.map((row) => textColumn(row, "name")));
+    if (!names.has("recognized")) {
+      database.exec(`ALTER TABLE ${table} ADD COLUMN recognized INTEGER NOT NULL DEFAULT 0`);
+    }
+  }
+}
+
+/** Прежнее хранилище без отметки портфолио получает колонку. Уже записанный проект остаётся без отметки. */
+function ensureCaseShape(database: DatabaseSync): void {
+  const rows = database.prepare("PRAGMA table_info(cases)").all() as Row[];
+  const names = new Set(rows.map((row) => textColumn(row, "name")));
+  if (!names.has("portfolio_sent")) {
+    database.exec("ALTER TABLE cases ADD COLUMN portfolio_sent INTEGER NOT NULL DEFAULT 0");
+  }
+}
+
+/**
+ * Прежняя таблица сессий знает только открытую.
+ * Перенос добавляет законченную и текст разбора. Строки сессий остаются.
+ */
+function ensureSessionShape(database: DatabaseSync): void {
+  const row = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get() as
+    | Row
+    | undefined;
+  if (!row) {
+    return;
+  }
+  const sql = textColumn(row, "sql");
+  if (sql.includes("'finished'")) {
+    return;
+  }
+  database.exec("PRAGMA foreign_keys = OFF");
+  try {
+    inTransaction(database, () => {
+      database.exec(`
+        CREATE TABLE sessions_next (
+          id TEXT PRIMARY KEY,
+          case_id TEXT NOT NULL REFERENCES cases(id),
+          dossier_id TEXT NOT NULL REFERENCES dossiers(id),
+          side TEXT NOT NULL CHECK (side IN (${sqlTextList(SIDES)})),
+          character_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN (${sqlTextList(PERFORMER_ROLES)})),
+          executor_id TEXT NOT NULL,
+          key_id TEXT NOT NULL REFERENCES keys(id),
+          status TEXT NOT NULL CHECK (status IN ('open', 'finished')),
+          review TEXT
+        ) STRICT;
+        INSERT INTO sessions_next (
+          id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, review
+        )
+        SELECT id, case_id, dossier_id, side, character_name, role, executor_id, key_id, status, NULL
+        FROM sessions;
+        DROP TABLE sessions;
+        ALTER TABLE sessions_next RENAME TO sessions;
+        CREATE UNIQUE INDEX sessions_one_open
+          ON sessions(case_id, role, executor_id)
+          WHERE status = 'open';
+      `);
+    });
+  } finally {
+    database.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+/** Шаг миграции: номер версии после шага и перенос прежней формы. */
+interface StoreMigration {
+  readonly version: number;
+  apply(database: DatabaseSync): void;
+}
+
+/**
+ * Шаги по возрастанию номера. Шаг знает прежнюю форму и не угадывает её по подстроке в DDL.
+ * Повторный запуск на текущей версии шагов не выполняет.
+ */
+const STORE_MIGRATIONS: readonly StoreMigration[] = [
+  {
+    version: 1,
+    apply(database) {
+      database.exec(schemaSql());
+      ensureCaseShape(database);
+      ensureSessionShape(database);
+      ensureProfileShape(database);
+      ensureFragmentShape(database);
+      ensureRecognizedShape(database);
+    },
+  },
+  {
+    version: 2,
+    apply(database) {
+      addTextColumn(database, "dossiers", "created_at");
+      addTextColumn(database, "sessions", "created_at");
+      addTextColumn(database, "transcript", "created_at");
+    },
+  },
+  {
+    version: 3,
+    apply(database) {
+      database.exec(LATE_INDEXES_SQL);
+    },
+  },
+  {
+    version: 4,
+    apply(database) {
+      database.exec(FRAGMENT_CACHE_SQL);
+    },
+  },
+  {
+    version: 5,
+    apply(database) {
+      addTextColumn(database, "keys", "secret_tail");
+    },
+  },
+  {
+    version: 6,
+    apply(database) {
+      addTextColumn(database, "sessions", "review_facts");
+    },
+  },
+];
+
+/**
+ * Догоняет текстовую колонку. Уже записанные строки получают пустое значение:
+ * текст на месте, время появится только у новых записей.
+ */
+function addTextColumn(database: DatabaseSync, table: string, column: string): void {
+  const rows = database.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+  if (rows.length === 0) {
+    return;
+  }
+  const names = new Set(rows.map((row) => textColumn(row, "name")));
+  if (!names.has(column)) {
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+  }
+}
+
+function storeVersion(database: DatabaseSync): number {
+  const row = database.prepare("PRAGMA user_version").get() as Row | undefined;
+  return typeof row?.user_version === "number" ? row.user_version : 0;
+}
+
+function setStoreVersion(database: DatabaseSync, version: number): void {
+  database.exec(`PRAGMA user_version = ${version}`);
+}
+
+/**
+ * Копия файла до первого шага. Имя называет версию, с которой началась миграция.
+ * Уже лежащую копию повторный старт не затирает. Открытый секрет в новой копии сворачивается.
+ */
+function backupStore(databaseFile: string, version: number): void {
+  const backup = `${databaseFile}.v${version}.bak`;
+  const temporary = `${backup}.partial`;
+  if (existsSync(backup) && statSync(backup).isFile()) {
+    removeStoreFile(temporary);
+  } else {
+    copyStoreExclusive(databaseFile, temporary, backup);
+  }
+  sealBackupPlaintext(backup);
+}
+
+/** Пишет копию во временный файл и только потом даёт ей имя. Оборванное копирование копию не оставляет. */
+function copyStoreExclusive(databaseFile: string, temporary: string, backup: string): void {
+  removeStoreFile(temporary);
+  try {
+    copyFileSync(databaseFile, temporary, constants.COPYFILE_EXCL);
+    chmodSync(temporary, 0o600);
+    renameSync(temporary, backup);
+  } catch (error) {
+    removeStoreFile(temporary);
+    throw error;
+  }
+}
+
+function removeStoreFile(path: string): void {
+  if (existsSync(path) && statSync(path).isFile()) {
+    unlinkSync(path);
+  }
+}
+
+/** Сворачивает открытый секрет в копии-базе. Свёрнутую копию и файл, который базой не является, побайтно не трогает. */
+function sealBackupPlaintext(backupFile: string): void {
+  let keepsPlaintext = false;
+  try {
+    keepsPlaintext = backupKeepsPlaintext(backupFile);
+  } catch (error) {
+    if (isNotDatabase(error)) {
+      return;
+    }
+    throw error;
+  }
+  if (!keepsPlaintext) {
+    return;
+  }
+  const database = new DatabaseSync(backupFile);
+  try {
+    sealPlaintextSecrets(database);
+    database.exec("VACUUM");
+    if (tableExists(database, "store_flags")) {
+      setVacuumPending(database, false);
+    }
+  } finally {
+    database.close();
+  }
+  chmodSync(backupFile, 0o600);
+}
+
+function backupKeepsPlaintext(backupFile: string): boolean {
+  const database = new DatabaseSync(backupFile, { readOnly: true });
+  try {
+    if (!tableExists(database, "keys")) {
+      return false;
+    }
+    if (hasPlaintextSecret(database)) {
+      return true;
+    }
+    return tableExists(database, "store_flags") && vacuumPending(database);
+  } finally {
+    database.close();
+  }
+}
+
+function tableExists(database: DatabaseSync, name: string): boolean {
+  return database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+}
+
+/**
+ * Догоняет форму хранилища по номерам. Копия не легла — файл не трогаем.
+ * Свежий файл копии не требует: терять в нём нечего.
+ */
+function migrateStore(database: DatabaseSync, databaseFile: string, existed: boolean): void {
+  const from = storeVersion(database);
+  const pending = STORE_MIGRATIONS.filter((migration) => migration.version > from).sort(
+    (left, right) => left.version - right.version,
+  );
+  if (pending.length === 0) {
+    return;
+  }
+  if (existed) {
+    backupStore(databaseFile, from);
+  }
+  for (const migration of pending) {
+    migration.apply(database);
+    setStoreVersion(database, migration.version);
+  }
+}
+
+/** Читает прежний список. Нет файла — переносить нечего. Битый файл не подменяем пустым списком. */
+function readLegacyKeys(file: string): StoredKey[] | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    throw new Error(`Список ключей повреждён: ${file}`);
+  }
+  if (!Array.isArray(parsed) || !parsed.every(isStoredKey)) {
+    throw new Error(`Список ключей повреждён: ${file}`);
+  }
+  return parsed;
+}
+
+/** Выполняет несколько записей одним коммитом. Ошибка откатывает все. */
+export function inTransaction(database: DatabaseSync, body: () => void): void {
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    body();
+    database.exec("COMMIT");
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch {
+      // Исходная ошибка важнее сбоя отката.
+    }
+    throw error;
+  }
+}
+
+/** Удаляет уже перенесённый снимок. Повторное открытие застаёт файл уже удалённым. */
+function removeLegacyKeys(file: string): void {
+  try {
+    unlinkSync(file);
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Забирает keys.json в снимок.
+ * Прежний процесс нужно остановить до запуска: запись после переименования
+ * создаёт новый keys.json, и его заберёт следующее открытие.
+ */
+function claimLegacy(legacy: string, staging: string): boolean {
+  if (existsSync(staging)) {
+    return true;
+  }
+  try {
+    renameSync(legacy, staging);
+    return true;
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+/** Возвращает снимок на прежний путь, если новый список туда ещё не встал. */
+function restoreLegacy(legacy: string, staging: string): void {
+  if (!existsSync(staging) || existsSync(legacy)) {
+    return;
+  }
+  try {
+    renameSync(staging, legacy);
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return;
+    }
+    throw error;
+  }
+}
+
+function sameStoredKey(row: Row, key: StoredKey): boolean {
+  const secret = revealSecret(textColumn(row, "secret"));
+  return (
+    secret !== undefined &&
+    textColumn(row, "protocol") === key.protocol &&
+    textColumn(row, "base_address") === key.baseAddress &&
+    textColumn(row, "model_name") === key.modelName &&
+    secret === key.secret
+  );
+}
+
+/**
+ * Переносит снимок.
+ * Тот же id с теми же полями пропускается, чтобы повтор после уже сделанной записи дошёл до удаления снимка.
+ * Тот же id с другим секретом откатывает перенос.
+ */
+function importKeys(database: DatabaseSync, keys: readonly StoredKey[]): void {
+  const find = database.prepare("SELECT protocol, base_address, model_name, secret FROM keys WHERE id = ?");
+  const insert = database.prepare(
+    "INSERT INTO keys (id, protocol, base_address, model_name, secret, secret_tail) VALUES (?, ?, ?, ?, ?, ?)",
+  );
+  for (const key of keys) {
+    const row = find.get(key.id) as Row | undefined;
+    if (row) {
+      if (!sameStoredKey(row, key)) {
+        throw new Error(`Ключ ${key.id} в списке расходится с хранилищем`);
+      }
+      continue;
+    }
+    insert.run(key.id, key.protocol, key.baseAddress, key.modelName, sealSecret(key.secret), keyTail(key.secret));
+  }
+}
+
+function vacuumPending(database: DatabaseSync): boolean {
+  const row = database.prepare("SELECT value FROM store_flags WHERE name = ?").get(PLAINTEXT_VACUUM);
+  return row !== undefined;
+}
+
+function setVacuumPending(database: DatabaseSync, pending: boolean): void {
+  if (pending) {
+    database.prepare("INSERT OR REPLACE INTO store_flags (name, value) VALUES (?, 'pending')").run(PLAINTEXT_VACUUM);
+    return;
+  }
+  database.prepare("DELETE FROM store_flags WHERE name = ?").run(PLAINTEXT_VACUUM);
+}
+
+function hasPlaintextSecret(database: DatabaseSync): boolean {
+  const rows = database.prepare("SELECT secret FROM keys").all() as Row[];
+  return rows.some((row) => !isSealedSecret(textColumn(row, "secret")));
+}
+
+/**
+ * Есть ли колонка в таблице. Копия прежней формы бывает старше текущей,
+ * и шаг миграции ещё не добавил в неё колонку.
+ */
+function hasColumn(database: DatabaseSync, table: string, column: string): boolean {
+  const rows = database.prepare(`PRAGMA table_info(${table})`).all() as Row[];
+  return rows.some((row) => textColumn(row, "name") === column);
+}
+
+/** Сворачивает открытый секрет прошлого хранилища. Уже свёрнутую колонку не трогает. */
+function sealPlaintextSecrets(database: DatabaseSync): void {
+  const rows = database.prepare("SELECT id, secret FROM keys").all() as Row[];
+  const keepsTail = hasColumn(database, "keys", "secret_tail");
+  const update = keepsTail
+    ? database.prepare("UPDATE keys SET secret = ?, secret_tail = ? WHERE id = ?")
+    : database.prepare("UPDATE keys SET secret = ? WHERE id = ?");
+  for (const row of rows) {
+    const stored = textColumn(row, "secret");
+    if (isSealedSecret(stored)) {
+      continue;
+    }
+    const id = textColumn(row, "id");
+    const sealed = sealSecret(stored);
+    if (keepsTail) {
+      update.run(sealed, keyTail(stored), id);
+    } else {
+      update.run(sealed, id);
+    }
+  }
+}
+
+/** Переносит снимки, пока они есть. Расхождение или порча списка оставляют файл владельцу. */
+function migrateLegacyKeys(database: DatabaseSync, directory: string): void {
+  const legacy = join(directory, LEGACY_KEYS);
+  const staging = join(directory, LEGACY_STAGING);
+  for (;;) {
+    if (!claimLegacy(legacy, staging)) {
+      return;
+    }
+
+    let keys: StoredKey[];
+    try {
+      const read = readLegacyKeys(staging);
+      if (read === undefined) {
+        return;
+      }
+      keys = read;
+    } catch (error) {
+      restoreLegacy(legacy, staging);
+      throw error;
+    }
+
+    try {
+      inTransaction(database, () => importKeys(database, keys));
+    } catch (error) {
+      restoreLegacy(legacy, staging);
+      throw error;
+    }
+    removeLegacyKeys(staging);
+  }
+}
+
+export function readStoredKey(row: Row, file: string): StoredKey {
+  const protocol = textColumn(row, "protocol");
+  if (!isProtocol(protocol)) {
+    throw new Error(`Список ключей повреждён: ${file}`);
+  }
+  return {
+    id: textColumn(row, "id"),
+    protocol,
+    baseAddress: textColumn(row, "base_address"),
+    modelName: textColumn(row, "model_name"),
+    secret: textColumn(row, "secret"),
+  };
+}
+
+export function openTrainerStore(directory: string) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(directory, 0o700);
+
+  const databaseFile = join(directory, STORE_FILE);
+  const storeExisted = existsSync(databaseFile);
+  const database = new DatabaseSync(databaseFile, { enableForeignKeyConstraints: true });
+
+  try {
+    chmodSync(databaseFile, 0o600);
+    database.exec("PRAGMA busy_timeout = 5000");
+    migrateStore(database, databaseFile, storeExisted);
+    migrateLegacyKeys(database, directory);
+    if (hasPlaintextSecret(database) || vacuumPending(database)) {
+      setVacuumPending(database, true);
+      sealPlaintextSecrets(database);
+      database.exec("VACUUM");
+      chmodSync(databaseFile, 0o600);
+      setVacuumPending(database, false);
+    }
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+
+  return { database, databaseFile };
+}
