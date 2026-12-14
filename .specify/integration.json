@@ -2,19 +2,19 @@
   "version": "1.5.0",
   "integration_state_schema": 1,
   "installed_integrations": [
-    "codex"
+    "generic"
   ],
   "integration_settings": {
-    "codex": {
+    "generic": {
       "script": "ps",
-      "raw_options": "--skills --events false",
+      "raw_options": "--commands-dir .agents/skills --skills",
       "parsed_options": {
-        "skills": true,
-        "events": "false"
+        "commands_dir": ".agents/skills",
+        "skills": true
       },
       "invoke_separator": "-"
     }
   },
-  "integration": "codex",
-  "default_integration": "codex"
+  "integration": "generic",
+  "default_integration": "generic"
 }
