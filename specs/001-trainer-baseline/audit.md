@@ -2,13 +2,15 @@
 
 14 декабря 2026 года · [Сценарии](spec.md) · [План](plan.md) · [Задачи](tasks.md)
 
-## Расхождения
+## Расхождения на момент аудита
+
+Замечания D1 и D2 учтены в [README](../../README.md). В [ADR-0004](../../docs/adr/0004-local-access.md) уточнён статус Telegram (D3). Ссылки в таблице ведут на исходный срез.
 
 | ID | Приоритет | Наблюдение и свидетельство | Рекомендация |
 |---|---|---|---|
-| D1 | Средний | [README, строка 30](../../README.md#L30) обещает один запрос. [draftDossier](../../src/trainer.ts#L1201) при нескольких читаемых файлах вызывает [draftRequests](../../src/trainer-prompts.ts#L79). С двумя файлами и вставленным текстом наблюдались три запроса, как предусмотрено ADR-0012. | Уточнить в README, от чего зависит число запросов. Это влияет на ожидания владельца по времени и расходу ключа. |
-| D2 | Средний | [README, строки 16–20](../../README.md#L16) начинает путь с проекта и досье, а [описание хода подготовки](../../README.md#L48) даёт только тройку проекта. В [вебе](../../src/web.ts#L684) уже есть отдельный вход через /roles. [Ядро](../../src/trainer.ts#L1510) открывает сессию без проекта по ADR-0023. | Показать в README второй путь и объяснить изоляцию по двум полям уточнения. |
-| D3 | Низкий | [ADR-0004](../../docs/adr/0004-local-access.md) описывает ограничения Telegram-бота. [README](../../README.md#L76) относит его к будущей работе. В src/ нет обработчика Telegram. | Пометить в ADR границу поставки при следующем пересмотре. Бот не включён в действующие требования. |
+| D1 | Средний | [README, строка 30](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/README.md#L30) обещает один запрос. [draftDossier](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/src/trainer.ts#L1201) при нескольких читаемых файлах вызывает [draftRequests](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/src/trainer-prompts.ts#L79). С двумя файлами и вставленным текстом наблюдались три запроса, как предусмотрено ADR-0012. | Уточнить в README, от чего зависит число запросов. Это влияет на ожидания владельца по времени и расходу ключа. |
+| D2 | Средний | [README, строки 16–20](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/README.md#L16) начинает путь с проекта и досье, а [описание хода подготовки](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/README.md#L48) даёт только тройку проекта. В [вебе](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/src/web.ts#L684) уже есть отдельный вход через /roles. [Ядро](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/src/trainer.ts#L1510) открывает сессию без проекта по ADR-0023. | Показать в README второй путь и объяснить изоляцию по двум полям уточнения. |
+| D3 | Низкий | [ADR-0004](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/docs/adr/0004-local-access.md) описывает ограничения Telegram-бота. [README](https://github.com/firstBitSportivnaya/interview-trainer/blob/a498fe4b25db82139158a6aef7e6ad522be9069f/README.md#L76) относит его к будущей работе. В src/ нет обработчика Telegram. | Пометить в ADR границу поставки при следующем пересмотре. Бот не включён в действующие требования. |
 
 Отдельный вход второго исполнителя тоже отложен. Наличие назначений в ядре не противоречит ADR-0015. ADR-0017 заменяет 0005, ADR-0018 уточняет 0011, ADR-0016 обновляет ранние ограничения поиска. Первоначальное правило ADR-0001 читается вместе с 0010 и 0014 — досье определяет факты, снимок файлов помогает задавать вопросы.
 
