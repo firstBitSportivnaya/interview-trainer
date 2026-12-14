@@ -2363,99 +2363,125 @@ test("обрыв сборки линии не зовёт персонажа и �
   assert.equal(kinds.includes("character"), true);
 });
 
-test("опоздавшая реплика и первый вопрос не попадают в законченную сессию", async () => {
-  let releaseReply = (): void => {};
-  const replyGate = new Promise<void>((resolve) => {
-    releaseReply = resolve;
-  });
-  let replyWaiting = (): void => {};
-  const replyEntered = new Promise<void>((resolve) => {
-    replyWaiting = resolve;
-  });
-  let releaseOpening = (): void => {};
-  const openingGate = new Promise<void>((resolve) => {
-    releaseOpening = resolve;
-  });
-  let openingWaiting = (): void => {};
-  const openingEntered = new Promise<void>((resolve) => {
-    openingWaiting = resolve;
-  });
-  const trainer = start(tempDirectory(), {
-    async *complete(call) {
-      const text = call.messages[0]?.text ?? "";
-      if (text.includes("Разбери законченную сессию")) {
-        yield "Разбор без опоздавшей реплики.";
-        return;
-      }
-      const task = text.split("\n\n").at(-1) ?? "";
-      if (task.startsWith("Задай один вопрос")) {
-        openingWaiting();
-        await openingGate;
-        yield "ПЕРВЫЙ-ВОПРОС";
-        return;
-      }
-      if (task === "ПОЗДНИЙ-ВОПРОС") {
-        replyWaiting();
-        await replyGate;
-        yield "ОТВЕТ-ОПОЗДАЛ";
-        return;
-      }
-      yield "Срок — июнь.";
-    },
-  });
-  const prepared = prepare(trainer);
-  const opened = openAnalyst(trainer, prepared);
-  assert.ok(opened.ok);
-
-  await take(trainer.reply(opened.session.id, "Какой срок?"));
-  assert.equal(
-    trainer.readTranscript(opened.session.id)?.some((line) => line.text === "Какой срок?"),
-    true,
-  );
-  assert.equal(
-    trainer.readTranscript(opened.session.id)?.some((line) => line.text === "Срок — июнь."),
-    true,
-  );
-
-  const late = take(trainer.reply(opened.session.id, "ПОЗДНИЙ-ВОПРОС"));
-  await replyEntered;
-  const finished = await trainer.finishSession(opened.session.id);
-  assert.equal(finished.ok, true);
-  if (finished.ok) {
-    assert.equal(finished.review.text.includes("ПОЗДНИЙ-ВОПРОС"), false);
-    assert.equal(finished.review.text.includes("ОТВЕТ-ОПОЗДАЛ"), false);
+for (const kind of ["проект", "роль"]) {
+  function conversation(model: ModelPort) {
+    const trainer = start(tempDirectory(), model);
+    const prepared = prepare(trainer);
+    const openRole = () => trainer.openRoleSession({
+      role: "аналитик", executorId: "владелец", keyId: prepared.keyId,
+    });
+    const session = kind === "проект" ? openAnalyst(trainer, prepared) : openRole();
+    assert.ok(session.ok);
+    return { trainer, id: session.session.id, openRole };
   }
-  releaseReply();
-  await late;
-  const transcript = trainer.readTranscript(opened.session.id) ?? [];
-  assert.equal(transcript.some((line) => line.text === "ПОЗДНИЙ-ВОПРОС"), false);
-  assert.equal(transcript.some((line) => line.text === "ОТВЕТ-ОПОЗДАЛ"), false);
-  assert.deepEqual(trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец"), []);
 
-  const second = trainer.openSession({
-    caseId: prepared.caseId,
-    dossierId: prepared.dossierId,
-    side: "заказчик",
-    character: "заказчик",
-    role: "разработчик",
-    executorId: "владелец",
-    keyId: prepared.keyId,
+  test(`завершение ждёт первый вопрос и очередь принятых ходов — ${kind}`, async () => {
+    const reviews: string[] = [];
+    let calls = 0;
+    const { trainer, id, openRole } = conversation({
+      async *complete(call) {
+        if (call.maxTokens === REVIEW_TOKENS) {
+          reviews.push(call.messages[0].text);
+          yield "Разбор разговора.";
+          return;
+        }
+        yield `Ответ №${++calls}`;
+      },
+    });
+
+    // Первый вопрос виден, но ещё не записан. Оба ответа приняты до завершения.
+    const first = trainer.openingQuestion(id)[Symbol.asyncIterator]();
+    assert.deepEqual((await first.next()).value, { kind: "speech", text: "Ответ №1" });
+    const a = take(trainer.reply(id, "Ход А"));
+    const b = take(trainer.reply(id, "Ход Б"));
+    const finish = trainer.finishSession(id);
+    assert.deepEqual(await trainer.finishSession(id), { ok: false, reason: "finished" });
+    assert.deepEqual(await take(trainer.reply(id, "Лишний ход")), []);
+    assert.deepEqual(await take(trainer.openingQuestion(id)), []);
+    const other = openRole();
+    assert.ok(other.ok);
+    assert.deepEqual(await take(trainer.reply(other.session.id, "Другой разговор")), [
+      { kind: "speech", text: "Ответ №2" },
+    ]);
+    assert.equal(reviews.length, 0);
+    assert.deepEqual(trainer.readTranscript(id), []);
+    assert.equal((await first.next()).done, true);
+    await Promise.all([a, b]);
+    assert.ok((await finish).ok);
+
+    const expected = ["Ответ №1", "Ход А", "Ответ №3", "Ход Б", "Ответ №4"];
+    assert.deepEqual(trainer.readTranscript(id)?.map((line) => line.text), expected);
+    assert.equal(reviews.length, 1);
+    assert.deepEqual(reviews[0].match(/Ответ №\d|Ход [АБ]/gu), expected);
+    assert.deepEqual(await take(trainer.reply(id, "После разбора")), []);
+    assert.equal(calls, 4);
   });
-  assert.ok(second.ok);
-  const opening = take(trainer.openingQuestion(second.session.id));
-  await openingEntered;
-  const finishedOpening = await trainer.finishSession(second.session.id);
-  assert.equal(finishedOpening.ok, true);
-  if (finishedOpening.ok) {
-    assert.equal(finishedOpening.review.text.includes("ПЕРВЫЙ-ВОПРОС"), false);
-  }
-  releaseOpening();
-  await opening;
-  assert.equal(
-    trainer.readTranscript(second.session.id)?.some((line) => line.text === "ПЕРВЫЙ-ВОПРОС"),
-    false,
-  );
-});
+
+  test(`завершение ждёт запись уже выданного ответа — ${kind}`, async () => {
+    const reviews: string[] = [];
+    const { trainer, id } = conversation({
+      async *complete(call) {
+        if (call.maxTokens === REVIEW_TOKENS) {
+          reviews.push(call.messages[0].text);
+          yield "Итог.";
+          return;
+        }
+        yield "Ответ на экране";
+      },
+    });
+    const stream = trainer.reply(id, "Последняя реплика")[Symbol.asyncIterator]();
+    assert.equal((await stream.next()).done, false);
+    const finish = trainer.finishSession(id);
+    assert.equal((await stream.next()).done, true);
+    assert.ok((await finish).ok);
+    assert.match(reviews[0], /Последняя реплика[\s\S]*Ответ на экране/u);
+  });
+
+  test(`завершение после ошибок ответа и разбора допускает продолжение — ${kind}`, async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const reviewing = new Promise<void>((resolve) => { entered = resolve; });
+    const reviews: string[] = [];
+    let replies = 0;
+    const { trainer, id } = conversation({
+      async *complete(call) {
+        if (call.maxTokens === REVIEW_TOKENS) {
+          reviews.push(call.messages[0].text);
+          if (reviews.length === 1) {
+            entered();
+            await gate;
+            throw new ModelFailure("timeout");
+          }
+          yield "Итог повтора.";
+          return;
+        }
+        if (++replies === 1) throw new ModelFailure("timeout");
+        yield "Новый ответ";
+      },
+    });
+    const failed = take(trainer.reply(id, "Реплика без ответа"));
+    const finish = trainer.finishSession(id);
+    assert.equal((await failed)[0].kind, "failure");
+    await reviewing;
+    assert.match(reviews[0], /Реплика без ответа/u);
+    assert.deepEqual(await take(trainer.reply(id, "Лишняя реплика")), []);
+    assert.deepEqual(await take(trainer.openingQuestion(id)), []);
+    assert.deepEqual(await trainer.finishSession(id), { ok: false, reason: "finished" });
+    release();
+    assert.deepEqual(await finish, { ok: false, reason: "timeout" });
+    assert.equal(trainer.readSession(id)?.status, "open");
+    assert.equal(trainer.readReview(id), undefined);
+    await take(trainer.reply(id, "Продолжение"));
+    assert.ok((await trainer.finishSession(id)).ok);
+    assert.equal(replies, 2);
+    assert.equal(reviews.length, 2);
+    assert.match(reviews[1], /Реплика без ответа[\s\S]*Продолжение[\s\S]*Новый ответ/u);
+    assert.deepEqual(trainer.readTranscript(id)?.map((line) => line.text), [
+      "Реплика без ответа", "Продолжение", "Новый ответ",
+    ]);
+  });
+}
 
 test("досье проекта и ход подготовки читаются по индексу, чужой проект не попадает", () => {
   const directory = tempDirectory();
