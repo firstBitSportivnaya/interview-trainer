@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -334,6 +335,7 @@ test("заказчик получает линию без служебного �
 });
 
 test("правка входит в досье только после приёмки и не меняет открытую сессию", async () => {
+  const directory = tempDirectory();
   let modelCalls = 0;
   const trainer = start({
     async *complete(call) {
@@ -350,8 +352,16 @@ test("правка входит в досье только после приём
       }
       yield "Склад принимает паллеты.";
     },
-  });
+  }, directory);
   const prepared = prepare(trainer);
+  const initial = trainer.readApprovedDossier(prepared.caseId);
+  assert.ok(initial);
+  const file = { caseId: prepared.caseId, name: "план.txt", layer: "material" };
+  assert.ok(trainer.addSourceFile({ ...file, extractedText: "Вычитан" }).ok);
+  const approved = trainer.approveDossier(initial);
+  assert.ok(approved.ok);
+  prepared.dossierId = approved.dossier.id;
+  assert.ok(trainer.addSourceFile({ ...file, extractedText: "Добавлен позже" }).ok);
   await rehearse(trainer, prepared, "аналитик", "заказчик", "Паллета другая.");
   const callsAfterReview = modelCalls;
 
@@ -380,6 +390,13 @@ test("правка входит в досье только после приём
 
   const accepted = trainer.readApprovedDossier(prepared.caseId);
   assert.ok(accepted);
+  const check = new DatabaseSync(join(directory, "store.sqlite"), { readOnly: true });
+  try {
+    const rows = check.prepare("SELECT extracted_text FROM dossier_files WHERE dossier_id = ?").all(accepted.id);
+    assert.deepEqual(rows.map((row) => row.extracted_text), ["Вычитан"]);
+  } finally {
+    check.close();
+  }
   assert.notEqual(accepted.id, prepared.dossierId);
   assert.equal(accepted.material.includes("Склад принимает паллеты."), true);
   assert.equal(accepted.material.includes(MATERIAL_FIX), true);

@@ -133,12 +133,14 @@ export type AddSourceFileResult =
 
 /** Отказ собрать черновик. Текст модели в отказ не входит. */
 export type DraftDossierResult =
-  | { ok: true; draft: DossierLayers }
+  | { ok: true; draft: DossierLayers & { filesRevision: string } }
   | { ok: false; reason: "incomplete" | "missing" | "timeout" | "secret" | "limit" | "shape" }
   | { ok: false; reason: "model"; detail?: ModelFailureDetail };
 
 /** Утверждённое досье проекта. Сессия хранит его идентификатор. */
 export type DossierRecord = {
+  /** У старых версий неизвестно, какие файлы вычитал владелец. */
+  filesUnknown?: true;
   id: string;
   caseId: string;
   /** Материал проекта. */
@@ -154,7 +156,7 @@ export type DossierRecord = {
 /** Отказ утвердить досье: проекта нет, досье утверждает не владелец или все три слоя пусты. */
 export type ApproveDossierResult =
   | { ok: true; dossier: DossierRecord }
-  | { ok: false; reason: "missing" | "forbidden" | "incomplete" };
+  | { ok: false; reason: "missing" | "forbidden" | "incomplete" | "filesChanged" };
 
 /** Сессия. Законченная хранит разбор отдельно от стенограммы. */
 export type SessionStatus = "open" | "finished";

@@ -4384,3 +4384,98 @@ test("страница сессии показывает факты её соб�
     await close(server);
   }
 });
+
+test("изменение файлов требует пересборки и оставляет правки всех слоёв на странице", async () => {
+  const trainer = openTrainer(tempDirectory(), {
+    async *complete() {
+      yield JSON.stringify({ material: "Черновик", serviceLayer: "", crib: "" });
+    },
+  });
+  opened.push(trainer);
+  assert.ok(trainer.saveKey({
+    protocol: "anthropic", baseAddress: "https://api.anthropic.com", modelName: "test", secret: "test-secret",
+  }).ok);
+  const keyId = trainer.listKeys()[0].id;
+  const project = trainer.saveCase({ customerName: "Север", title: "Склад" });
+  assert.ok(project.ok);
+  const caseId = project.caseRecord.id;
+  const edits = { material: "Моя правка", serviceLayer: "Внутренний текст", crib: "Вопрос владельца" };
+  const file = { caseId, name: "план.txt", layer: "material", extractedText: "Первый" };
+  const server = await startWeb(trainer);
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const post = (path: string, body: Record<string, string>, stream = false) =>
+      fetch(`${base}/cases/${caseId}/${path}`, {
+        method: "POST", redirect: "manual", body: new URLSearchParams(body),
+        headers: { origin: base, accept: stream ? "text/event-stream" : "text/html" },
+      });
+    async function build(stream = false) {
+      const page = await (await post("draft", { keyId, ...edits }, stream)).text();
+      if (stream) assert.match(page, /event: page/);
+      const revision = page.match(/name="filesRevision" value="([a-f0-9]+)"/)?.[1];
+      assert.ok(revision);
+      return revision;
+    }
+    async function checkStale(filesRevision: string) {
+      const response = await post("approve", { ...edits, filesRevision });
+      assert.equal(response.status, 200);
+      const page = await response.text();
+      assert.match(page, /Файлы проекта изменились/);
+      for (const [name, text] of Object.entries(edits)) {
+        assert.ok(page.includes(`<textarea name="${name}">${text}</textarea>`));
+      }
+      assert.match(page, /Собрать черновик/);
+      assert.doesNotMatch(page, /Утвердить досье/);
+      assert.equal(trainer.listDossiers(caseId).length, 0);
+    }
+
+    const empty = await build();
+    assert.ok(trainer.addSourceFile(file).ok);
+    await checkStale(empty);
+    const first = await build(true);
+    assert.ok(trainer.addSourceFile({ ...file, extractedText: "Второй" }).ok);
+    await checkStale(first);
+    const changed = await build();
+    assert.ok(trainer.deleteSourceFile({ fileId: trainer.listSourceFiles(caseId)[0].id }).ok);
+    await checkStale(changed);
+    assert.ok(trainer.addSourceFile(file).ok);
+    const fresh = await build(true);
+    assert.equal((await post("approve", { ...edits, filesRevision: fresh })).status, 303);
+    assert.equal(trainer.readApprovedDossier(caseId)?.material, edits.material);
+
+    const last = await build();
+    assert.ok(trainer.deleteKey({ keyId }).ok);
+    assert.ok(trainer.addSourceFile({ ...file, extractedText: "Последнее изменение" }).ok);
+    const noKey = await (await post("approve", { ...edits, filesRevision: last })).text();
+    assert.match(noKey, /Сначала сохраните ключ/);
+    for (const text of Object.values(edits)) assert.ok(noKey.includes(text));
+    assert.equal(trainer.listDossiers(caseId).length, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("предупреждение о поиске показывается только для неизвестного состава файлов", async () => {
+  const directory = tempDirectory();
+  const trainer = start(directory);
+  const project = trainer.saveCase({ customerName: "Север", title: "До обновления" });
+  assert.ok(project.ok);
+  const caseId = project.caseRecord.id;
+  const layers = { caseId, material: "Текст досье", serviceLayer: "", crib: "" };
+  assert.ok(trainer.approveDossier(layers).ok);
+  const database = new DatabaseSync(join(directory, "store.sqlite"));
+  try {
+    database.prepare("UPDATE dossiers SET files_revision = '' WHERE case_id = ?").run(caseId);
+  } finally {
+    database.close();
+  }
+  const server = await startWeb(trainer);
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/cases/${caseId}`;
+    assert.match(await (await fetch(url)).text(), /только текст досье без поиска по файлам/);
+    assert.ok(trainer.approveDossier(layers).ok);
+    assert.doesNotMatch(await (await fetch(url)).text(), /без поиска по файлам/);
+  } finally {
+    await close(server);
+  }
+});

@@ -238,6 +238,11 @@ test("файл удаляется в любой момент, а досье и �
       extractedText: "ТЕКСТ-ПЛАНА",
     }).ok,
   );
+  const dossier = trainer.readApprovedDossier(prepared.caseId);
+  assert.ok(dossier);
+  const approved = trainer.approveDossier(dossier);
+  assert.ok(approved.ok);
+  prepared.dossierId = approved.dossier.id;
   const fileId = trainer.listSourceFiles(prepared.caseId)[0]?.id;
   assert.ok(fileId);
   const opened = trainer.openSession(sessionFor(prepared, prepared.keyId));
@@ -274,6 +279,8 @@ test("файл удаляется в любой момент, а досье и �
 test("версия досье удаляется только старше текущей и не из сессии", () => {
   const trainer = start();
   const prepared = prepare(trainer);
+  const opened = trainer.openSession(sessionFor(prepared, prepared.keyId));
+  assert.ok(opened.ok);
   const second = trainer.approveDossier({
     caseId: prepared.caseId,
     material: "Вторая версия.",
@@ -288,8 +295,6 @@ test("версия досье удаляется только старше те�
     crib: "",
   });
   assert.ok(third.ok);
-  const opened = trainer.openSession(sessionFor(prepared, prepared.keyId));
-  assert.ok(opened.ok);
 
   assert.deepEqual(trainer.deleteDossier({ dossierId: third.dossier.id }), {
     ok: false,
@@ -355,6 +360,8 @@ test("подтверждённое удаление убирает запись 
   const firstKey = keys[0];
   const secondKey = keys[1];
   assert.ok(firstKey && secondKey);
+  const opened = trainer.openSession(sessionFor(prepared, secondKey.id));
+  assert.ok(opened.ok);
   const second = trainer.approveDossier({
     caseId: prepared.caseId,
     material: "Вторая версия.",
@@ -369,8 +376,6 @@ test("подтверждённое удаление убирает запись 
     crib: "",
   });
   assert.ok(third.ok);
-  const opened = trainer.openSession(sessionFor(prepared, secondKey.id));
-  assert.ok(opened.ok);
   const finished = await trainer.finishSession(opened.session.id);
   assert.ok(finished.ok);
   assert.ok(

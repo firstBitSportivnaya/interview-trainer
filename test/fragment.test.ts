@@ -171,10 +171,23 @@ function addFile(
   assert.ok(trainer.addSourceFile({ caseId, name, layer, extractedText }).ok);
 }
 
+function approveFiles(trainer: ReturnType<typeof openTrainer>, prepared: ReturnType<typeof prepare>) {
+  const dossier = trainer.readApprovedDossier(prepared.caseId);
+  assert.ok(dossier);
+  const approved = trainer.approveDossier(dossier);
+  assert.ok(approved.ok);
+  prepared.dossierId = approved.dossier.id;
+}
+
 function openCustomer(
   trainer: ReturnType<typeof openTrainer>,
   prepared: ReturnType<typeof prepare>,
 ) {
+  approveFiles(trainer, prepared);
+  return openApproved(trainer, prepared);
+}
+
+function openApproved(trainer: ReturnType<typeof openTrainer>, prepared: ReturnType<typeof prepare>) {
   return trainer.openSession({
     caseId: prepared.caseId,
     dossierId: prepared.dossierId,
@@ -270,6 +283,7 @@ test("внутренняя команда получает фрагмент ма
   addFile(trainer, prepared.caseId, "limit.txt", "serviceLayer", SERVICE_FRAGMENT);
   addFile(trainer, prepared.caseId, "script.txt", "crib", CRIB_FILE);
 
+  approveFiles(trainer, prepared);
   const openedSession = trainer.openSession({
     caseId: prepared.caseId,
     dossierId: prepared.dossierId,
@@ -952,6 +966,7 @@ test("изменённый текст файла считает векторы �
   const afterFirst = counter.passages;
 
   addFile(trainer, prepared.caseId, "places.txt", "material", LATE);
+  approveFiles(trainer, prepared);
   const second = trainer.openSession({
     caseId: prepared.caseId,
     dossierId: prepared.dossierId,
@@ -1042,4 +1057,49 @@ test("расчёт векторов не держит транзакцию хр�
   }
   release();
   await pending;
+});
+
+test("только утверждённый состав попадает в вопрос и разбор, устаревшее досье открыть нельзя", async () => {
+  const calls: ModelCall[] = [];
+  const trainer = start(calls);
+  const prepared = prepare(trainer);
+  addFile(trainer, prepared.caseId, "новый.txt", "material", LATE);
+  const first = openApproved(trainer, prepared);
+  assert.ok(first.ok);
+  await take(trainer.openingQuestion(first.session.id));
+  assert.ok((await trainer.finishSession(first.session.id)).ok);
+  assert.ok(calls.length >= 2);
+  assert.equal(calls.some((call) => call.messages.some((line) => line.text.includes(LATE))), false);
+
+  const old = { ...prepared };
+  approveFiles(trainer, prepared);
+  assert.deepEqual(openApproved(trainer, old), { ok: false, reason: "missing" });
+  assert.equal(trainer.readSession(first.session.id)?.dossierId, old.dossierId);
+  assert.ok(trainer.readReview(first.session.id));
+  assert.ok(trainer.readDossier(old.dossierId));
+  const next = openApproved(trainer, prepared);
+  assert.ok(next.ok);
+  await take(trainer.openingQuestion(next.session.id));
+  assert.ok(calls.at(-1)?.messages[0].text.includes(LATE));
+});
+
+test("снимок утверждения переживает смену слоя, удаление и перезапуск до открытия сессии", async () => {
+  const directory = tempDirectory();
+  const trainer = openTrainer(directory, recorded([]), scriptedEmbeddings());
+  opened.push(trainer);
+  const prepared = prepare(trainer);
+  addFile(trainer, prepared.caseId, "смена.txt", "material", PALLET);
+  approveFiles(trainer, prepared);
+  addFile(trainer, prepared.caseId, "смена.txt", "serviceLayer", SERVICE_FRAGMENT);
+  assert.ok(trainer.deleteSourceFile({ fileId: trainer.listSourceFiles(prepared.caseId)[0].id }).ok);
+  trainer.close();
+
+  const calls: ModelCall[] = [];
+  const restarted = openTrainer(directory, recorded(calls), scriptedEmbeddings());
+  opened.push(restarted);
+  const session = openApproved(restarted, prepared);
+  assert.ok(session.ok);
+  await take(restarted.openingQuestion(session.session.id));
+  assert.ok(calls[0].messages[0].text.includes(PALLET));
+  assert.equal(calls[0].messages[0].text.includes(SERVICE_FRAGMENT), false);
 });

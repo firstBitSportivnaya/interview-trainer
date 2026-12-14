@@ -31,7 +31,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 8;
+export const STORE_VERSION = 9;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
 
@@ -625,6 +625,23 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
     version: 8,
     apply(database) {
       database.exec(roleTablesSql(sqlTextList(PERFORMER_ROLES)));
+    },
+  },
+  {
+    version: 9,
+    apply(database) {
+      // Пустая ревизия отличает старое досье от вычитанного досье без файлов.
+      addTextColumn(database, "dossiers", "files_revision");
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS dossier_files (
+          dossier_id TEXT NOT NULL REFERENCES dossiers(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer', 'crib')),
+          extracted_text TEXT NOT NULL,
+          recognized INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS dossier_files_dossier ON dossier_files(dossier_id);
+      `);
     },
   },
 ];

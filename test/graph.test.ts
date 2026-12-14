@@ -111,14 +111,13 @@ function prepare(trainer: ReturnType<typeof openTrainer>, material = DOSSIER_FAC
   assert.ok(keyId);
   const saved = trainer.saveCase({ customerName: "Север", title: "Внедрение склада" });
   assert.ok(saved.ok);
-  const approved = trainer.approveDossier({
-    caseId: saved.caseRecord.id,
-    material,
-    serviceLayer: DOSSIER_SERVICE,
-    crib: DOSSIER_CRIB,
-  });
-  assert.ok(approved.ok);
-  return { keyId, caseId: saved.caseRecord.id, dossierId: approved.dossier.id };
+  const caseId = saved.caseRecord.id;
+  function approveFiles() {
+    const approved = trainer.approveDossier({ caseId, material, serviceLayer: DOSSIER_SERVICE, crib: DOSSIER_CRIB });
+    assert.ok(approved.ok);
+    return approved.dossier.id;
+  }
+  return { keyId, caseId, approveFiles };
 }
 
 function addFile(
@@ -138,13 +137,14 @@ test("вопрос про паллету может спросить про ве
   addFile(trainer, prepared.caseId, "паллеты.xlsx", "material", TABLE);
   addFile(trainer, prepared.caseId, "смена.xlsx", "serviceLayer", `${SERVICE_EDGE}\tСмена\nночь\t12`);
   addFile(trainer, prepared.caseId, "script.xlsx", "crib", `${CRIB_EDGE}\tШтраф\nспросить\tда`);
+  const dossierId = prepared.approveFiles();
   const dossier = trainer.readApprovedDossier(prepared.caseId);
   assert.ok(dossier);
   assert.equal(dossier.material.includes("вес"), false);
 
   const openedSession = trainer.openSession({
     caseId: prepared.caseId,
-    dossierId: prepared.dossierId,
+    dossierId,
     side: "заказчик",
     character: "заказчик",
     role: "аналитик",
@@ -169,13 +169,14 @@ test("связь таблицы про вес не отдаётся, если д
   const trainer = start(calls);
   const prepared = prepare(trainer, NO_LIMIT);
   addFile(trainer, prepared.caseId, "паллеты.xlsx", "material", TABLE);
+  const dossierId = prepared.approveFiles();
   const dossier = trainer.readApprovedDossier(prepared.caseId);
   assert.ok(dossier);
   assert.equal(dossier.material.includes(NO_LIMIT), true);
 
   const openedSession = trainer.openSession({
     caseId: prepared.caseId,
-    dossierId: prepared.dossierId,
+    dossierId,
     side: "заказчик",
     character: "заказчик",
     role: "аналитик",
@@ -201,7 +202,7 @@ test("абзац и pdf не становятся ребром графа", asyn
 
   const openedSession = trainer.openSession({
     caseId: prepared.caseId,
-    dossierId: prepared.dossierId,
+    dossierId: prepared.approveFiles(),
     side: "заказчик",
     character: "заказчик",
     role: "аналитик",
@@ -226,7 +227,7 @@ test("отрицательное число первой строки не на�
 
   const openedSession = trainer.openSession({
     caseId: prepared.caseId,
-    dossierId: prepared.dossierId,
+    dossierId: prepared.approveFiles(),
     side: "заказчик",
     character: "заказчик",
     role: "аналитик",
@@ -250,7 +251,7 @@ test("связь про высоту не отдаётся, если досье 
 
   const openedSession = trainer.openSession({
     caseId: prepared.caseId,
-    dossierId: prepared.dossierId,
+    dossierId: prepared.approveFiles(),
     side: "заказчик",
     character: "заказчик",
     role: "аналитик",

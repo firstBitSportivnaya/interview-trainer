@@ -543,10 +543,10 @@ test("черновик собирается из вставленных текс
     serviceLayer: "МАРЖА-СЫРЬЁ",
     crib: "СРОКИ-СЫРЬЁ",
   });
-  assert.deepEqual(drafted, {
-    ok: true,
-    draft: { material: "Паллеты принимают.", serviceLayer: "Маржа 12%.", crib: "Спросить срок." },
-  });
+  assert.ok(drafted.ok);
+  const { filesRevision, ...layers } = drafted.draft;
+  assert.match(filesRevision, /^[a-f0-9]{64}$/);
+  assert.deepEqual(layers, { material: "Паллеты принимают.", serviceLayer: "Маржа 12%.", crib: "Спросить срок." });
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.protocol, "openai-compatible");
   assert.equal(calls[0]?.baseAddress, "https://api.deepseek.com");
@@ -640,7 +640,9 @@ test("черновик с блоком кода внутри слоя читае
     serviceLayer: "",
     crib: "",
   });
-  assert.deepEqual(plain, { ok: true, draft: layers });
+  assert.ok(plain.ok);
+  const { filesRevision, ...parsed } = plain.draft;
+  assert.deepEqual(parsed, layers);
 
   const fenced = await trainer.draftDossier({
     caseId: saved.caseRecord.id,
@@ -649,7 +651,7 @@ test("черновик с блоком кода внутри слоя читае
     serviceLayer: "",
     crib: "",
   });
-  assert.deepEqual(fenced, { ok: true, draft: layers });
+  assert.deepEqual(fenced, { ok: true, draft: { ...layers, filesRevision } });
   assert.equal(trainer.readApprovedDossier(saved.caseRecord.id), undefined);
 });
 

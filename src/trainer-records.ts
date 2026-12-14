@@ -57,6 +57,7 @@ function readCaseRecord(row: Row, characters: readonly string[]): CaseRecord {
 
 export function readDossierRecord(row: Row): DossierRecord {
   return {
+    ...(row.files_revision === "" ? { filesUnknown: true } : {}),
     id: textColumn(row, "id"),
     caseId: textColumn(row, "case_id"),
     material: textColumn(row, "material"),
@@ -276,13 +277,16 @@ export function trainerRecords(database: DatabaseSync, databaseFile: string) {
     return rows.map((row) => readUnreadFileRecord(row));
   }
 
-  /** Снимок текстов файлов на момент открытия. Поздний файл сюда не входит. */
-  function rememberSessionFiles(sessionId: string, caseId: string): void {
+  /** Копируем только вычитанные тексты. Снимки сессий до версии 9 остаются прежними. */
+  function rememberSessionFiles(sessionId: string, dossierId: string): void {
     const insert = database.prepare(
       "INSERT INTO session_files (id, session_id, name, layer, extracted_text, recognized) VALUES (?, ?, ?, ?, ?, ?)",
     );
-    for (const file of loadSourceFiles(caseId)) {
-      insert.run(randomUUID(), sessionId, file.name, file.layer, file.extractedText, file.recognized ? 1 : 0);
+    const files = database.prepare(
+      "SELECT name, layer, extracted_text, recognized FROM dossier_files WHERE dossier_id = ? ORDER BY rowid",
+    );
+    for (const file of files.iterate(dossierId)) {
+      insert.run(randomUUID(), sessionId, file.name, file.layer, file.extracted_text, file.recognized);
     }
   }
 
@@ -330,7 +334,7 @@ export function trainerRecords(database: DatabaseSync, databaseFile: string) {
 
   function loadDossier(dossierId: string): DossierRecord | undefined {
     const row = database
-      .prepare("SELECT id, case_id, material, service_layer, crib, created_at FROM dossiers WHERE id = ?")
+      .prepare("SELECT id, case_id, material, service_layer, crib, created_at, files_revision FROM dossiers WHERE id = ?")
       .get(dossierId) as Row | undefined;
     return row ? readDossierRecord(row) : undefined;
   }

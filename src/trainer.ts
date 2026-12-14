@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { DRAFT_TOKENS, liveModel, ModelFailure, type ModelPort, REPLY_TOKENS, REVIEW_TOKENS } from "./model.ts";
 import { removeSecret, sealSecret } from "./os-secret.ts";
@@ -182,6 +182,11 @@ const FAILURE_MESSAGE = {
   missing: "Сессия не найдена.",
   secret: "Секрет ключа не читается.",
 } as const;
+
+/** Замена файла, в том числе с тем же именем и другим слоем, всегда выдаёт новый id. */
+function filesRevision(caseId: string, ids: string[]): string {
+  return createHash("sha256").update(JSON.stringify([caseId, ...ids])).digest("hex");
+}
 
 /**
  * Ядро одного владельца.
@@ -1261,11 +1266,15 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         controller.abort();
       }
 
-      return { ok: true, draft: merged };
+      return {
+        ok: true,
+        draft: { ...merged, filesRevision: filesRevision(caseId, sourceFiles.map((file) => file.id)) },
+      };
     },
 
     /** Утверждает досье новой записью. В запись входит текст после правки, не черновик модели. Открытая сессия держит то досье, с которым её открыли. */
     approveDossier(draft: {
+      filesRevision?: string;
       caseId: string;
       material: string;
       serviceLayer: string;
@@ -1289,18 +1298,31 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         crib: draft.crib,
         createdAt: recordTime(),
       };
-      database
-        .prepare(
-          "INSERT INTO dossiers (id, case_id, material, service_layer, crib, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .run(dossier.id, dossier.caseId, dossier.material, dossier.serviceLayer, dossier.crib, dossier.createdAt);
-      return { ok: true, dossier };
+      let saved = false;
+      inTransaction(database, () => {
+        const ids = database.prepare("SELECT id FROM source_files WHERE case_id = ? ORDER BY rowid")
+          .all(dossier.caseId).map((row) => textColumn(row, "id"));
+        const revision = filesRevision(dossier.caseId, ids);
+        // Прямое утверждение владельцем без черновика фиксирует текущий состав.
+        if (draft.filesRevision !== undefined && draft.filesRevision !== revision) {
+          return;
+        }
+        database.prepare(
+          "INSERT INTO dossiers (id, case_id, material, service_layer, crib, created_at, files_revision) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ).run(dossier.id, dossier.caseId, dossier.material, dossier.serviceLayer, dossier.crib, dossier.createdAt, revision);
+        database.prepare(
+          `INSERT INTO dossier_files (dossier_id, name, layer, extracted_text, recognized)
+           SELECT ?, name, layer, extracted_text, recognized FROM source_files WHERE case_id = ? ORDER BY rowid`,
+        ).run(dossier.id, dossier.caseId);
+        saved = true;
+      });
+      return saved ? { ok: true, dossier } : { ok: false, reason: "filesChanged" };
     },
 
     /** Возвращает утверждённое досье. Нет идентификатора — досье нет. */
     readDossier(dossierId: string): DossierRecord | undefined {
       const row = database
-        .prepare("SELECT id, case_id, material, service_layer, crib, created_at FROM dossiers WHERE id = ?")
+        .prepare("SELECT id, case_id, material, service_layer, crib, created_at, files_revision FROM dossiers WHERE id = ?")
         .get(dossierId) as Row | undefined;
       return row ? readDossierRecord(row) : undefined;
     },
@@ -1312,7 +1334,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     readApprovedDossier(caseId: string): DossierRecord | undefined {
       const row = database
         .prepare(
-          `SELECT id, case_id, material, service_layer, crib, created_at
+          `SELECT id, case_id, material, service_layer, crib, created_at, files_revision
            FROM dossiers WHERE case_id = ? ORDER BY rowid DESC LIMIT 1`,
         )
         .get(caseId) as Row | undefined;
@@ -1327,7 +1349,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       }
       const rows = database
         .prepare(
-          `SELECT id, case_id, material, service_layer, crib, created_at
+          `SELECT id, case_id, material, service_layer, crib, created_at, files_revision
            FROM dossiers WHERE case_id = ? ORDER BY rowid DESC`,
         )
         .all(id) as Row[];
@@ -1451,15 +1473,8 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return { ok: false, reason: "side" };
       }
 
-      const dossier = database.prepare("SELECT case_id FROM dossiers WHERE id = ?").get(dossierId) as Row | undefined;
       const key = database.prepare("SELECT id, secret FROM keys WHERE id = ?").get(keyId) as Row | undefined;
-      if (
-        !caseExists(caseId) ||
-        !dossier ||
-        textColumn(dossier, "case_id") !== caseId ||
-        !key ||
-        textColumn(key, "secret") === ""
-      ) {
+      if (!caseExists(caseId) || !key || textColumn(key, "secret") === "") {
         return { ok: false, reason: "missing" };
       }
       if (executorId !== OWNER_EXECUTOR_ID && !assignmentExists(executorId, caseId)) {
@@ -1482,8 +1497,13 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         knowledgeArea: "",
         mustAsk: [],
       };
+      let opened = false;
       try {
         inTransaction(database, () => {
+          const latest = database.prepare("SELECT id FROM dossiers WHERE case_id = ? ORDER BY rowid DESC LIMIT 1").get(caseId);
+          if (latest?.id !== dossierId) {
+            return;
+          }
           database
             .prepare(
               `INSERT INTO sessions (
@@ -1501,7 +1521,8 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
               session.keyId,
               session.createdAt,
             );
-          rememberSessionFiles(session.id, caseId);
+          rememberSessionFiles(session.id, dossierId);
+          opened = true;
         });
       } catch (error) {
         if (isUniqueConstraint(error)) {
@@ -1509,7 +1530,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         }
         throw error;
       }
-      return { ok: true, session };
+      return opened ? { ok: true, session } : { ok: false, reason: "missing" };
     },
 
     /**
@@ -1923,7 +1944,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       }
       const current = database
         .prepare(
-          `SELECT id, case_id, material, service_layer, crib, created_at
+          `SELECT id, case_id, material, service_layer, crib, created_at, files_revision
            FROM dossiers WHERE case_id = ? ORDER BY rowid DESC LIMIT 1`,
         )
         .get(entry.caseId) as Row | undefined;
@@ -1933,19 +1954,22 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       const dossier = readDossierRecord(current);
       const layer = entry.layer;
       const next: DossierRecord = {
+        ...dossier,
         id: randomUUID(),
-        caseId: dossier.caseId,
         material: layer === "material" ? appendLayer(dossier.material, entry.text) : dossier.material,
         serviceLayer: layer === "serviceLayer" ? appendLayer(dossier.serviceLayer, entry.text) : dossier.serviceLayer,
-        crib: dossier.crib,
         createdAt: recordTime(),
       };
       inTransaction(database, () => {
         database
           .prepare(
-            "INSERT INTO dossiers (id, case_id, material, service_layer, crib, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO dossiers (id, case_id, material, service_layer, crib, created_at, files_revision) VALUES (?, ?, ?, ?, ?, ?, ?)",
           )
-          .run(next.id, next.caseId, next.material, next.serviceLayer, next.crib, next.createdAt);
+          .run(next.id, next.caseId, next.material, next.serviceLayer, next.crib, next.createdAt, current.files_revision);
+        database.prepare(
+          `INSERT INTO dossier_files (dossier_id, name, layer, extracted_text, recognized)
+           SELECT ?, name, layer, extracted_text, recognized FROM dossier_files WHERE dossier_id = ? ORDER BY rowid`,
+        ).run(next.id, dossier.id);
         database.prepare("UPDATE preparation_entries SET status = 'accepted' WHERE id = ? AND status = 'open'").run(entry.id);
       });
       const saved = loadPreparationEntry(entry.id);

@@ -228,9 +228,11 @@ test("разбор идёт ключом сессии и не пишет ход 
   assert.deepEqual(await trainer.finishSession("нет-такой-сессии"), { ok: false, reason: "missing" });
   assert.equal(trainer.readReview("нет-такой-сессии"), undefined);
 
+  const latest = trainer.readApprovedDossier(prepared.caseId);
+  assert.ok(latest);
   const next = trainer.openSession({
     caseId: prepared.caseId,
-    dossierId: prepared.dossierId,
+    dossierId: latest.id,
     side: "заказчик",
     character: "Анна",
     role: "аналитик",

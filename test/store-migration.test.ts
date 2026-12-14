@@ -276,3 +276,55 @@ test("копия прежней формы с открытым ключом св
   assert.equal(existsSync(backup), true);
   assert.equal(readFileSync(backup).includes(Buffer.from(secret, "utf8")), false);
 });
+
+test("v8 сохраняет снимки и историю, новые сессии по прежнему досье идут без файлов", () => {
+  const directory = tempDirectory();
+  const ids = seed(directory);
+  const file = join(directory, "store.sqlite");
+  const original = new DatabaseSync(file);
+  try {
+    original.exec(`
+      DROP TABLE dossier_files;
+      ALTER TABLE dossiers DROP COLUMN files_revision;
+      PRAGMA user_version = 8;
+    `);
+    original.prepare("INSERT INTO source_files VALUES ('new', ?, 'план.txt', 'material', 'Сегодня', 0)").run(ids.caseId);
+    original.prepare("INSERT INTO session_files VALUES ('held', ?, 'план.txt', 'material', 'Вчера', 0)").run(ids.sessionId);
+    original.prepare("INSERT INTO transcript VALUES ('line', ?, 1, 'исполнитель', 'реплика', 'Моя реплика', '')")
+      .run(ids.sessionId);
+    original.prepare(`INSERT INTO sessions (id, kind, case_id, dossier_id, side, character_name, role, executor_id,
+      key_id, status, review) SELECT 'finished', kind, case_id, dossier_id, side, character_name, role, executor_id,
+      key_id, 'finished', 'Прежний разбор' FROM sessions WHERE id = ?`).run(ids.sessionId);
+    original.prepare("INSERT INTO session_files VALUES ('history', 'finished', 'план.txt', 'material', 'Ранее', 0)").run();
+  } finally {
+    original.close();
+  }
+
+  const migrated = start(directory);
+  assert.equal(version(directory), 9);
+  assert.ok(existsSync(file + ".v8.bak"));
+  assert.equal(migrated.readApprovedDossier(ids.caseId)?.filesUnknown, true);
+  assert.equal(migrated.readSession(ids.sessionId)?.status, "open");
+  assert.equal(migrated.readTranscript(ids.sessionId)?.[0].text, "Моя реплика");
+  assert.equal(migrated.readReview("finished")?.text, "Прежний разбор");
+  assert.equal(migrated.listKeys()[0].id, ids.keyId);
+  assert.equal(migrated.listSourceFiles(ids.caseId)[0].extractedText, "Сегодня");
+  const next = migrated.openSession({
+    caseId: ids.caseId, dossierId: ids.dossierId, keyId: ids.keyId,
+    role: "разработчик", side: "заказчик", character: "Анна", executorId: "владелец",
+  });
+  assert.ok(next.ok);
+  migrated.close();
+  const restarted = start(directory);
+  assert.equal(restarted.readSession(next.session.id)?.dossierId, ids.dossierId);
+  assert.equal(restarted.readDossier(ids.dossierId)?.filesUnknown, true);
+  const check = new DatabaseSync(file, { readOnly: true });
+  try {
+    const texts = check.prepare("SELECT extracted_text FROM session_files WHERE session_id = ?");
+    assert.deepEqual(texts.all(next.session.id), []);
+    assert.equal(texts.get(ids.sessionId)?.extracted_text, "Вчера");
+    assert.equal(texts.get("finished")?.extracted_text, "Ранее");
+  } finally {
+    check.close();
+  }
+});
