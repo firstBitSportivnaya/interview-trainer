@@ -434,12 +434,30 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   }
 
   let closed = false;
-  /** Сессии, у которых первый вопрос уже пошёл к модели и ещё не записан. */
+  /** Сессии, у которых первый вопрос принят и ещё не записан. */
   const openingReservations = new Set<string>();
-  /** Хвост очереди вопросов сессии. Пока предыдущий ход не записан, следующий его реплику повтором срыва не считает. */
-  const replyTail = new Map<string, Promise<void>>();
-  /** Сессии, у которых разбор уже пошёл к модели и ещё не записан. */
+  /** Между запросом завершения и записью разбора новые ходы не принимаются (ADR-0024). */
   const finishing = new Set<string>();
+  const turnTail = new Map<string, Promise<void>>();
+
+  /** Резервируем место до первого await. Завершение ждёт и те ходы, которые ещё не дошли до модели. */
+  function reserveTurn(sessionId: string) {
+    const previous = turnTail.get(sessionId);
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    turnTail.set(sessionId, done);
+    return {
+      previous,
+      complete() {
+        release();
+        if (turnTail.get(sessionId) === done) {
+          turnTail.delete(sessionId);
+        }
+      },
+    };
+  }
 
   /** Заметки хода подготовки сессии по роли. Проект в ключ не входит. */
   function readRolePreparationRecord(
@@ -608,90 +626,82 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
    * Числовой оценки нет. Сбой оставляет сессию открытой, стенограмма сохраняется.
    */
   async function finishRoleSession(session: SessionRecord): Promise<FinishSessionResult> {
-    if (session.status !== "open" || finishing.has(session.id)) {
+    const preparation = readRolePreparationRecord(
+      session.role,
+      session.executorId,
+      session.configuration,
+      session.knowledgeArea,
+    );
+    const entries = rolePreparationEntries(session);
+    const roleText = readRoleTextValue(session.role);
+    const profile = loadProfile(session.executorId);
+    const histories = reviewTranscriptParts(readTranscriptRows(session.id));
+    const parts: ReviewPart[] = [];
+    for (const [index, history] of histories.entries()) {
+      const prompt = roleReviewPrompt({
+        role: session.role,
+        roleText,
+        configuration: session.configuration,
+        knowledgeArea: session.knowledgeArea,
+        mustAsk: session.mustAsk,
+        profile,
+        notes: preparation?.notes ?? [],
+        entries,
+        history,
+        part: histories.length > 1 ? { number: index + 1, total: histories.length } : undefined,
+      });
+      const spoken = { text: "", failed: false };
+      for await (const event of streamKey(
+        session,
+        [{ role: "user", text: prompt }],
+        spoken,
+        undefined,
+        REVIEW_TOKENS,
+      )) {
+        if (event.kind === "failure") {
+          return event.reason === "model" && event.detail
+            ? { ok: false, reason: "model", detail: event.detail }
+            : { ok: false, reason: event.reason };
+        }
+      }
+      const part = splitReview(spoken.text.trim());
+      if (spoken.failed || !part.prose) {
+        return { ok: false, reason: "model", detail: "empty" };
+      }
+      parts.push(part);
+    }
+    const reviewResult = mergeReviewParts(parts);
+    const facts = reviewResult.facts ? { ...reviewResult.facts, proposals: [] } : undefined;
+    const current = loadSession(session.id);
+    if (!current || current.status !== "open") {
       return { ok: false, reason: "finished" };
     }
-    finishing.add(session.id);
     try {
-      const preparation = readRolePreparationRecord(
-        session.role,
-        session.executorId,
-        session.configuration,
-        session.knowledgeArea,
-      );
-      const entries = rolePreparationEntries(session);
-      const roleText = readRoleTextValue(session.role);
-      const profile = loadProfile(session.executorId);
-      const histories = reviewTranscriptParts(readTranscriptRows(session.id));
-      const parts: ReviewPart[] = [];
-      for (const [index, history] of histories.entries()) {
-        const prompt = roleReviewPrompt({
-          role: session.role,
-          roleText,
-          configuration: session.configuration,
-          knowledgeArea: session.knowledgeArea,
-          mustAsk: session.mustAsk,
-          profile,
-          notes: preparation?.notes ?? [],
-          entries,
-          history,
-          part: histories.length > 1 ? { number: index + 1, total: histories.length } : undefined,
-        });
-        const spoken = { text: "", failed: false };
-        for await (const event of streamKey(
-          session,
-          [{ role: "user", text: prompt }],
-          spoken,
-          undefined,
-          REVIEW_TOKENS,
-        )) {
-          if (event.kind === "failure") {
-            return event.reason === "model" && event.detail
-              ? { ok: false, reason: "model", detail: event.detail }
-              : { ok: false, reason: event.reason };
-          }
+      inTransaction(database, () => {
+        const stillOpen = loadSession(session.id);
+        if (!stillOpen || stillOpen.status !== "open") {
+          throw new Error("Сессия уже закончена");
         }
-        const part = splitReview(spoken.text.trim());
-        if (spoken.failed || !part.prose) {
-          return { ok: false, reason: "model", detail: "empty" };
+        database
+          .prepare(
+            "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
+          )
+          .run(reviewResult.prose, facts ? JSON.stringify(facts) : "", session.id);
+        if (facts) {
+          applyRoleReviewFacts(stillOpen, facts);
         }
-        parts.push(part);
-      }
-      const reviewResult = mergeReviewParts(parts);
-      const facts = reviewResult.facts ? { ...reviewResult.facts, proposals: [] } : undefined;
-      const current = loadSession(session.id);
-      if (!current || current.status !== "open") {
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message === "Сессия уже закончена") {
         return { ok: false, reason: "finished" };
       }
-      try {
-        inTransaction(database, () => {
-          const stillOpen = loadSession(session.id);
-          if (!stillOpen || stillOpen.status !== "open") {
-            throw new Error("Сессия уже закончена");
-          }
-          database
-            .prepare(
-              "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
-            )
-            .run(reviewResult.prose, facts ? JSON.stringify(facts) : "", session.id);
-          if (facts) {
-            applyRoleReviewFacts(stillOpen, facts);
-          }
-        });
-      } catch (error) {
-        if (error instanceof Error && error.message === "Сессия уже закончена") {
-          return { ok: false, reason: "finished" };
-        }
-        throw error;
-      }
-      const saved = loadSession(session.id);
-      const review = readReviewRow(session.id);
-      return saved && saved.status === "finished" && review
-        ? { ok: true, session: saved, review }
-        : { ok: false, reason: "model" };
-    } finally {
-      finishing.delete(session.id);
+      throw error;
     }
+    const saved = loadSession(session.id);
+    const review = readReviewRow(session.id);
+    return saved && saved.status === "finished" && review
+      ? { ok: true, session: saved, review }
+      : { ok: false, reason: "model" };
   }
 
   return {
@@ -1592,15 +1602,16 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       if (session.status !== "open" || finishing.has(session.id)) {
         return { ok: false, reason: "finished" };
       }
-      if (session.kind === "role") {
-        return finishRoleSession(session);
-      }
-      const dossier = loadDossier(session.dossierId);
-      if (!dossier) {
-        return { ok: false, reason: "missing" };
-      }
       finishing.add(session.id);
       try {
+        await turnTail.get(session.id);
+        if (session.kind === "role") {
+          return await finishRoleSession(session);
+        }
+        const dossier = loadDossier(session.dossierId);
+        if (!dossier) {
+          return { ok: false, reason: "missing" };
+        }
         const histories = reviewTranscriptParts(readTranscriptRows(session.id));
         const preparation = loadPreparationEntries(session.caseId, session.role, session.executorId)
           .filter((entry) => entry.status === "open");
@@ -1687,7 +1698,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
         return;
       }
-      if (session.status !== "open") {
+      if (session.status !== "open" || finishing.has(session.id)) {
         return;
       }
       if (session.kind === "project" && !session.side) {
@@ -1697,7 +1708,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         return;
       }
       openingReservations.add(session.id);
+      const reservation = reserveTurn(session.id);
       try {
+        if (reservation.previous) {
+          await reservation.previous;
+        }
         let prompt: string;
         if (session.kind === "role") {
           const preparation = readRolePreparationRecord(
@@ -1750,6 +1765,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         }
       } finally {
         openingReservations.delete(session.id);
+        reservation.complete();
       }
     },
 
@@ -1767,22 +1783,18 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
         return;
       }
-      if (session.status !== "open") {
+      if (session.status !== "open" || finishing.has(session.id)) {
         return;
       }
       const text = line.trim();
       if (!text) {
         return;
       }
-      const previous = replyTail.get(session.id) ?? Promise.resolve();
-      let release = (): void => {};
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const tail = previous.then(() => gate);
-      replyTail.set(session.id, tail);
+      const reservation = reserveTurn(session.id);
       try {
-        await previous;
+        if (reservation.previous) {
+          await reservation.previous;
+        }
         const current = loadSession(session.id);
         if (!current || current.status !== "open") {
           return;
@@ -1844,10 +1856,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         }
         recordWhileOpen(current.id, lines);
       } finally {
-        release();
-        if (replyTail.get(session.id) === tail) {
-          replyTail.delete(session.id);
-        }
+        reservation.complete();
       }
     },
 
