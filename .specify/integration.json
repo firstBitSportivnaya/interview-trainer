@@ -1,0 +1,20 @@
+{
+  "version": "1.5.0",
+  "integration_state_schema": 1,
+  "installed_integrations": [
+    "generic"
+  ],
+  "integration_settings": {
+    "generic": {
+      "script": "ps",
+      "raw_options": "--commands-dir .agents/skills --skills",
+      "parsed_options": {
+        "commands_dir": ".agents/skills",
+        "skills": true
+      },
+      "invoke_separator": "-"
+    }
+  },
+  "integration": "generic",
+  "default_integration": "generic"
+}
