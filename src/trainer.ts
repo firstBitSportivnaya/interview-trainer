@@ -36,12 +36,10 @@ import {
   type PreparationEntry,
   type PreparationRecord,
   profileExecutorId,
-  type ReviewFacts,
   type ReviewRecord,
   type RevokeAssignmentResult,
   type RolePreparationDraft,
   type RolePreparationEntry,
-  type RolePreparationEntryKind,
   type RolePreparationRecord,
   type RoleSessionDraft,
   type SaveCaseResult,
@@ -61,6 +59,7 @@ import {
   type WritePreparationResult,
   type WriteRolePreparationResult,
 } from "./trainer-domain.ts";
+import { runSessionReview } from "./trainer-finish.ts";
 import { trainerFragments, type TurnFragments } from "./trainer-fragments.ts";
 import {
   appendLayer,
@@ -92,13 +91,7 @@ import {
   SESSION_COLUMNS,
   trainerRecords,
 } from "./trainer-records.ts";
-import {
-  mergeReviewParts,
-  type ReviewPart,
-  reviewPrompt,
-  reviewTranscriptParts,
-  splitReview,
-} from "./trainer-review.ts";
+import { reviewPrompt, reviewTranscriptParts } from "./trainer-review.ts";
 import {
   inTransaction,
   integerColumn,
@@ -203,6 +196,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   const records = trainerRecords(database, databaseFile);
   const {
     applyReviewFacts,
+    applyRoleReviewFacts,
     assignmentExists,
     caseExists,
     caseQuery,
@@ -224,6 +218,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     recordWhileOpen,
     rememberSessionFiles,
     sameUnanswered,
+    saveFinishedReview,
   } = records;
   const { ensureFragmentIndex, fragmentsForReview, fragmentsForTurn, loadFragmentRows } =
     trainerFragments(database, embeddings, records);
@@ -535,87 +530,6 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     );
   }
 
-  /** Дописывает факты разбора в ход сессии по роли. Правок досье здесь нет. */
-  function applyRoleReviewFacts(session: SessionRecord, facts: ReviewFacts): void {
-    const coveredBodies = new Set<string>();
-    const findGap = database.prepare(
-      `SELECT body FROM role_preparation_entries
-       WHERE id = ? AND role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
-         AND kind = 'gap' AND status = 'open'`,
-    );
-    const closeGap = database.prepare(
-      `UPDATE role_preparation_entries SET status = 'closed'
-       WHERE id = ? AND role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
-         AND kind = 'gap' AND status = 'open'`,
-    );
-    for (const id of facts.covered) {
-      const row = findGap.get(
-        id,
-        session.role,
-        session.executorId,
-        session.configuration,
-        session.knowledgeArea,
-      ) as Row | undefined;
-      if (!row) {
-        continue;
-      }
-      coveredBodies.add(textColumn(row, "body"));
-      closeGap.run(
-        id,
-        session.role,
-        session.executorId,
-        session.configuration,
-        session.knowledgeArea,
-      );
-    }
-    const insert = database.prepare(
-      `INSERT INTO role_preparation_entries (
-         id, role, executor_id, configuration, knowledge_area, kind, body, status
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open')`,
-    );
-    const sameOpen = database.prepare(
-      `SELECT id FROM role_preparation_entries
-       WHERE role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
-         AND kind = ? AND status = 'open' AND body = ?`,
-    );
-    const add = (kind: RolePreparationEntryKind, body: string): void => {
-      const text = body.trim();
-      if (!text || (kind === "gap" && coveredBodies.has(text))) {
-        return;
-      }
-      const existing = sameOpen.get(
-        session.role,
-        session.executorId,
-        session.configuration,
-        session.knowledgeArea,
-        kind,
-        text,
-      );
-      if (existing) {
-        return;
-      }
-      insert.run(
-        randomUUID(),
-        session.role,
-        session.executorId,
-        session.configuration,
-        session.knowledgeArea,
-        kind,
-        text,
-      );
-    };
-    for (const gap of facts.gaps) {
-      add("gap", gap);
-    }
-    for (const item of facts.watch) {
-      add("watch", item);
-    }
-    for (const item of facts.divergence) {
-      add("divergence", item);
-    }
-    add("line", facts.line);
-  }
-
   /** Текст роли установки. Роль вне каталога даёт пустую строку. */
   function readRoleTextValue(role: string): string {
     const value = role.trim();
@@ -641,72 +555,29 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     const roleText = readRoleTextValue(session.role);
     const profile = loadProfile(session.executorId);
     const histories = reviewTranscriptParts(readTranscriptRows(session.id));
-    const parts: ReviewPart[] = [];
-    for (const [index, history] of histories.entries()) {
-      const prompt = roleReviewPrompt({
-        role: session.role,
-        roleText,
-        configuration: session.configuration,
-        knowledgeArea: session.knowledgeArea,
-        mustAsk: session.mustAsk,
-        profile,
-        notes: preparation?.notes ?? [],
-        entries,
-        history,
-        part: histories.length > 1 ? { number: index + 1, total: histories.length } : undefined,
-      });
-      const spoken = { text: "", failed: false };
-      for await (const event of streamKey(
-        session,
-        [{ role: "user", text: prompt }],
-        spoken,
-        undefined,
-        REVIEW_TOKENS,
-      )) {
-        if (event.kind === "failure") {
-          return event.reason === "model" && event.detail
-            ? { ok: false, reason: "model", detail: event.detail }
-            : { ok: false, reason: event.reason };
-        }
-      }
-      const part = splitReview(spoken.text.trim());
-      if (spoken.failed || !part.prose) {
-        return { ok: false, reason: "model", detail: "empty" };
-      }
-      parts.push(part);
-    }
-    const reviewResult = mergeReviewParts(parts);
-    const facts = reviewResult.facts ? { ...reviewResult.facts, proposals: [] } : undefined;
-    const current = loadSession(session.id);
-    if (!current || current.status !== "open") {
-      return { ok: false, reason: "finished" };
-    }
-    try {
-      inTransaction(database, () => {
-        const stillOpen = loadSession(session.id);
-        if (!stillOpen || stillOpen.status !== "open") {
-          throw new Error("Сессия уже закончена");
-        }
-        database
-          .prepare(
-            "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
-          )
-          .run(reviewResult.prose, facts ? JSON.stringify(facts) : "", session.id);
-        if (facts) {
-          applyRoleReviewFacts(stillOpen, facts);
-        }
-      });
-    } catch (error) {
-      if (error instanceof Error && error.message === "Сессия уже закончена") {
-        return { ok: false, reason: "finished" };
-      }
-      throw error;
-    }
-    const saved = loadSession(session.id);
-    const review = readReviewRow(session.id);
-    return saved && saved.status === "finished" && review
-      ? { ok: true, session: saved, review }
-      : { ok: false, reason: "model" };
+    return runSessionReview({
+      session,
+      histories,
+      promptFor: (history, part) =>
+        roleReviewPrompt({
+          role: session.role,
+          roleText,
+          configuration: session.configuration,
+          knowledgeArea: session.knowledgeArea,
+          mustAsk: session.mustAsk,
+          profile,
+          notes: preparation?.notes ?? [],
+          entries,
+          history,
+          part,
+        }),
+      stream: (prompt, spoken) =>
+        streamKey(session, [{ role: "user", text: prompt }], spoken, undefined, REVIEW_TOKENS),
+      loadSession,
+      readReview: readReviewRow,
+      save: (prose, facts) => saveFinishedReview(session.id, prose, facts, applyRoleReviewFacts),
+      shapeFacts: (facts) => ({ ...facts, proposals: [] }),
+    });
   }
 
   return {
@@ -1640,69 +1511,25 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
           await ensureFragmentIndex(session.id);
         }
         const fragments = loadFragmentRows(session.id);
-        const parts: ReviewPart[] = [];
-        for (const [index, history] of histories.entries()) {
-          const prompt = reviewPrompt({
-            material: dossier.material,
-            serviceLayer: dossier.serviceLayer,
-            crib: dossier.crib,
-            fragments: await fragmentsForReview(history, fragments),
-            history,
-            preparation,
-            part: histories.length > 1 ? { number: index + 1, total: histories.length } : undefined,
-          });
-          const spoken = { text: "", failed: false };
-          for await (const event of streamKey(
-            session,
-            [{ role: "user", text: prompt }],
-            spoken,
-            undefined,
-            REVIEW_TOKENS,
-          )) {
-            if (event.kind === "failure") {
-              return event.reason === "model" && event.detail
-                ? { ok: false, reason: "model", detail: event.detail }
-                : { ok: false, reason: event.reason };
-            }
-          }
-          const part = splitReview(spoken.text.trim());
-          if (spoken.failed || !part.prose) {
-            return { ok: false, reason: "model", detail: "empty" };
-          }
-          parts.push(part);
-        }
-        const reviewResult = mergeReviewParts(parts);
-        const current = loadSession(session.id);
-        if (!current || current.status !== "open") {
-          return { ok: false, reason: "finished" };
-        }
-        try {
-          inTransaction(database, () => {
-            const stillOpen = loadSession(session.id);
-            if (!stillOpen || stillOpen.status !== "open") {
-              throw new Error("Сессия уже закончена");
-            }
-            database
-              .prepare(
-                "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
-              )
-              .run(reviewResult.prose, reviewResult.facts ? JSON.stringify(reviewResult.facts) : "", session.id);
-            if (reviewResult.facts) {
-              applyReviewFacts(stillOpen, reviewResult.facts);
-            }
-          });
-        } catch (error) {
-          if (error instanceof Error && error.message === "Сессия уже закончена") {
-            return { ok: false, reason: "finished" };
-          }
-          throw error;
-        }
-        const saved = loadSession(session.id);
-        const review = readReviewRow(session.id);
-        if (!saved || saved.status !== "finished" || !review) {
-          return { ok: false, reason: "model" };
-        }
-        return { ok: true, session: saved, review };
+        return await runSessionReview({
+          session,
+          histories,
+          promptFor: async (history, part) =>
+            reviewPrompt({
+              material: dossier.material,
+              serviceLayer: dossier.serviceLayer,
+              crib: dossier.crib,
+              fragments: await fragmentsForReview(history, fragments),
+              history,
+              preparation,
+              part,
+            }),
+          stream: (prompt, spoken) =>
+            streamKey(session, [{ role: "user", text: prompt }], spoken, undefined, REVIEW_TOKENS),
+          loadSession,
+          readReview: readReviewRow,
+          save: (prose, facts) => saveFinishedReview(session.id, prose, facts, applyReviewFacts),
+        });
       } finally {
         finishing.delete(session.id);
       }
