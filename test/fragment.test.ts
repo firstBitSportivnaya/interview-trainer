@@ -272,7 +272,7 @@ test("файл после открытия сессии в её поиск не 
   const prompt = calls[0]?.messages[0]?.text ?? "";
   assert.equal(prompt.includes(PALLET), true);
   assert.equal(prompt.includes(LATE), false);
-  assert.equal(trainer.listSourceFiles(prepared.caseId).some((file) => file.extractedText === LATE), true);
+  assert.equal(trainer.readSourceFiles(prepared.caseId).some((file) => file.extractedText === LATE), true);
 });
 
 test("внутренняя команда получает фрагмент материала и служебного слоя, шпаргалка не входит", async () => {

@@ -114,6 +114,18 @@ export type SourceFileRecord = {
   recognized: boolean;
 };
 
+/** Файл проекта для перечня. Полного текста и мест слайдов здесь нет. */
+export type SourceFileSummary = {
+  id: string;
+  caseId: string;
+  name: string;
+  layer: DossierLayerName;
+  /** Длина обрезанного текста в единицах UTF-16, как String.length. */
+  textUnits: number;
+  /** Надпись снята с картинки. В поиск этой поставки такой текст не входит. */
+  recognized: boolean;
+};
+
 /** Файл проекта без текста. В слой не входит и в черновик не попадает. */
 export type UnreadFileRecord = {
   id: string;

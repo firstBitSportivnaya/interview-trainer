@@ -33,7 +33,7 @@ import {
   type SaveRoleTextResult,
   type SessionRecord,
   type SetPortfolioSentResult,
-  type SourceFileRecord,
+  type SourceFileSummary,
   type SpeechEvent,
   type TranscriptLine,
   type UnreadFileRecord,
@@ -60,7 +60,7 @@ export type Trainer = {
     extractedText: string;
   }): AddSourceFileResult;
   noteUnreadFile(draft: { caseId: string; name: string; executorId?: string }): NoteUnreadFileResult;
-  listSourceFiles(caseId: string): SourceFileRecord[];
+  listSourceFiles(caseId: string): SourceFileSummary[];
   draftDossier(
     draft: { caseId: string; keyId: string } & DossierLayers,
     onText?: (received: number) => void,
@@ -1347,8 +1347,12 @@ export function renderSession(trainer: Trainer, session: SessionRecord, error?: 
 }
 
 /** Список файлов и форма слоя. Первый пункт списка пустой: слой не выбран заранее. */
-function renderSourceFiles(trainer: Trainer, item: CaseRecord, error?: string): string {
-  const files = trainer.listSourceFiles(item.id);
+function renderSourceFiles(
+  trainer: Trainer,
+  item: CaseRecord,
+  files: readonly SourceFileSummary[],
+  error?: string,
+): string {
   const readNames = new Set(files.map((file) => file.name));
   // Имя в названном слое уже прочитано. Поздняя отметка без текста страницу не перебивает и текст слоя не стирает.
   const unread = trainer.listUnreadFiles(item.id).filter((file) => !readNames.has(file.name));
@@ -1364,7 +1368,7 @@ function renderSourceFiles(trainer: Trainer, item: CaseRecord, error?: string): 
                 : `<div class="files">${own
                     .map(
                       (file) =>
-                        `<div class="session-row"><span class="mark" aria-hidden="true">▤</span><span>${escapeHtml(file.name)} — ${escapeHtml(label)}, ${file.extractedText.length} знаков</span><span class="status">Прочитан</span>${deleteControl(
+                        `<div class="session-row"><span class="mark" aria-hidden="true">▤</span><span>${escapeHtml(file.name)} — ${escapeHtml(label)}, ${file.textUnits} знаков</span><span class="status">Прочитан</span>${deleteControl(
                           {
                             id: `delete-file-${file.id}`,
                             title: "Удалить файл",
@@ -1441,13 +1445,12 @@ function assignmentBlock(trainer: Trainer, item: CaseRecord, error?: string): st
   </section>`;
 }
 
-function draftInventory(trainer: Trainer, caseId: string, paste?: DossierLayers): string {
-  const files = trainer.listSourceFiles(caseId);
+function draftInventory(files: readonly SourceFileSummary[], paste?: DossierLayers): string {
   const items = (Object.entries(LAYER_LABEL) as [DossierLayerName, string][])
     .map(([layer, label]) => {
       const own = files.filter((file) => file.layer === layer);
       const pasted = (paste?.[layer] ?? "").trim().length;
-      const fromFiles = own.reduce((sum, file) => sum + file.extractedText.length, 0);
+      const fromFiles = own.reduce((sum, file) => sum + file.textUnits, 0);
       const names = own.length === 0 ? "Файлов в этом слое нет." : own.map((file) => file.name).join(", ");
       return `<li><strong>${escapeHtml(label)}</strong><span>${escapeHtml(names)}</span><span class="meta">Вставленный текст ${pasted} знаков. Файлы ${fromFiles} знаков.</span></li>`;
     })
@@ -1530,6 +1533,7 @@ export function renderCase(
   deleted?: string,
 ): string {
   const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
+  const files = trainer.listSourceFiles(item.id);
   const draftForm =
     keys.length === 0
       ? `<p>Сначала сохраните ключ.</p>${paste ? layerAreas(paste) : ""}`
@@ -1566,7 +1570,7 @@ export function renderCase(
       <div class="stack">
         ${approvedBlock(trainer, item, sessionError, layer)}
         ${dossierVersionsBlock(trainer, item)}
-        ${renderSourceFiles(trainer, item, fileError)}
+        ${renderSourceFiles(trainer, item, files, fileError)}
       </div>
       <div class="stack">
         ${preparationBlock(trainer, item)}
@@ -1588,7 +1592,7 @@ export function renderCase(
     <section class="card">
       <h2>Черновик</h2>
       <p>В модель уходит вставленный текст и текст файлов того же слоя. Черновик сессия не читает.</p>
-      ${draftInventory(trainer, item.id, paste)}
+      ${draftInventory(files, paste)}
       <div id="draft-run" hidden>
         <ol id="draft-steps" class="steps">
           <li data-step="pack">Слои</li>

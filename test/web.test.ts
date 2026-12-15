@@ -966,7 +966,7 @@ test("веб записывает файл в названный слой и н�
     assert.equal(refusedPage.includes("Выберите слой. Тренажёр слой не назначает сам."), true);
     assert.equal(refusedPage.includes("Файлов проекта пока нет."), true);
     assert.equal(refusedPage.includes(hidden), false);
-    assert.equal(JSON.stringify(trainer.listSourceFiles(item.id)).includes(hidden), false);
+    assert.equal(JSON.stringify(trainer.readSourceFiles(item.id)).includes(hidden), false);
     assert.deepEqual(trainer.readApprovedDossier(item.id), approved);
 
     const junk = "это не документ";
@@ -975,7 +975,7 @@ test("веб записывает файл в названный слой и н�
     assert.equal(unread.status, 200);
     assert.equal(unreadPage.includes("скан.docx — не прочитан"), true);
     assert.equal(unreadPage.includes(junk), false);
-    assert.equal(JSON.stringify(trainer.listSourceFiles(item.id)).includes(junk), false);
+    assert.equal(JSON.stringify(trainer.readSourceFiles(item.id)).includes(junk), false);
     assert.deepEqual(trainer.readApprovedDossier(item.id), approved);
 
     const raw = "СЫРОЙ-ТЕКСТ-ФАЙЛА";
@@ -987,10 +987,10 @@ test("веб записывает файл в названный слой и н�
     assert.equal(approvedHtml.includes(raw), false);
     assert.equal(approvedHtml.includes("УТВЕРЖДЁННЫЙ-МАТЕРИАЛ"), true);
     assert.deepEqual(trainer.readApprovedDossier(item.id), approved);
-    const filed = trainer.listSourceFiles(item.id).find((file) => file.name === "протокол.docx");
+    const filed = trainer.readSourceFiles(item.id).find((file) => file.name === "протокол.docx");
     assert.equal(filed?.layer, "serviceLayer");
     assert.equal(filed?.extractedText.includes(raw), true);
-    assert.equal(JSON.stringify(trainer.listSourceFiles(item.id)).includes(hidden), false);
+    assert.equal(JSON.stringify(trainer.readSourceFiles(item.id)).includes(hidden), false);
   } finally {
     await close(server);
   }
@@ -1037,13 +1037,23 @@ test("сборка черновика показывает слой и прич�
         extractedText: "СЛУЖЕБНЫЙ-ФАЙЛ",
       }).ok,
     );
+    assert.ok(
+      trainer.addSourceFile({
+        caseId: item.id,
+        name: "эмодзи.txt",
+        layer: "material",
+        extractedText: "A\u{1F600}",
+      }).ok,
+    );
     const page = await (await fetch(`${base}/cases/${item.id}`)).text();
     assert.equal(page.includes("<h3>Служебный слой</h3>"), true);
     assert.equal(page.includes("служебный.txt — Служебный слой, 14 знаков"), true);
+    assert.equal(page.includes("эмодзи.txt — Материал проекта, 3 знаков"), true);
     assert.equal(page.includes("В этом слое файлов нет."), true);
     assert.equal(page.includes('id="draft-steps"'), true);
     assert.equal(page.includes("служебный.txt"), true);
     assert.equal(page.includes("Файлы 14 знаков."), true);
+    assert.equal(page.includes("Файлы 3 знаков."), true);
 
     const stream = await fetch(`${base}/cases/${item.id}/draft`, {
       method: "POST",
@@ -2071,7 +2081,7 @@ test("страница показывает непрочитанный файл 
     assert.equal(both.includes("протокол.xlsx — не прочитан"), false);
     assert.equal(both.includes("ТЕКСТ-СЛОЯ"), false);
     assert.equal(
-      trainer.listSourceFiles(saved.caseRecord.id).some((file) => file.name === "протокол.xlsx" && file.extractedText === "ТЕКСТ-СЛОЯ"),
+      trainer.readSourceFiles(saved.caseRecord.id).some((file) => file.name === "протокол.xlsx" && file.extractedText === "ТЕКСТ-СЛОЯ"),
       true,
     );
   } finally {
@@ -2128,7 +2138,7 @@ test("markdown и файл больше предела формы записыв
     const page = await saved.text();
     assert.equal(saved.status, 200);
     assert.equal(page.includes("заметка.md — Служебный слой"), true);
-    const filed = trainer.listSourceFiles(item.id).find((file) => file.name === "заметка.md");
+    const filed = trainer.readSourceFiles(item.id).find((file) => file.name === "заметка.md");
     assert.equal(filed?.layer, "serviceLayer");
     assert.equal(filed?.extractedText.startsWith("A"), true);
 

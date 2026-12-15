@@ -286,6 +286,7 @@ test("v8 сохраняет снимки и историю, новые сесс�
     original.exec(`
       DROP TABLE dossier_files;
       ALTER TABLE dossiers DROP COLUMN files_revision;
+      ALTER TABLE source_files DROP COLUMN text_units;
       PRAGMA user_version = 8;
     `);
     original.prepare("INSERT INTO source_files VALUES ('new', ?, 'план.txt', 'material', 'Сегодня', 0)").run(ids.caseId);
@@ -301,14 +302,14 @@ test("v8 сохраняет снимки и историю, новые сесс�
   }
 
   const migrated = start(directory);
-  assert.equal(version(directory), 9);
+  assert.equal(version(directory), 10);
   assert.ok(existsSync(file + ".v8.bak"));
   assert.equal(migrated.readApprovedDossier(ids.caseId)?.filesUnknown, true);
   assert.equal(migrated.readSession(ids.sessionId)?.status, "open");
   assert.equal(migrated.readTranscript(ids.sessionId)?.[0].text, "Моя реплика");
   assert.equal(migrated.readReview("finished")?.text, "Прежний разбор");
   assert.equal(migrated.listKeys()[0].id, ids.keyId);
-  assert.equal(migrated.listSourceFiles(ids.caseId)[0].extractedText, "Сегодня");
+  assert.equal(migrated.readSourceFiles(ids.caseId)[0].extractedText, "Сегодня");
   const next = migrated.openSession({
     caseId: ids.caseId, dossierId: ids.dossierId, keyId: ids.keyId,
     role: "разработчик", side: "заказчик", character: "Анна", executorId: "владелец",

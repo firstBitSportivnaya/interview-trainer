@@ -82,7 +82,7 @@ function draftLines(trainer: Trainer, caseId: string, paste?: DossierLayers): st
     .map(([layer, label]) => {
       const own = files.filter((file) => file.layer === layer);
       const pasted = (paste?.[layer] ?? "").trim().length;
-      const fromFiles = own.reduce((sum, file) => sum + file.extractedText.length, 0);
+      const fromFiles = own.reduce((sum, file) => sum + file.textUnits, 0);
       const names = own.length === 0 ? "файлов нет" : own.map((file) => file.name).join(", ");
       return `${label}: ${names}. Вставленный текст ${pasted} знаков, файлы ${fromFiles} знаков.`;
     })
