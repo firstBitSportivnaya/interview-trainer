@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { test } from "node:test";
 
 import { DRAFT_TOKENS, liveModel, ModelFailure, REPLY_TOKENS, REVIEW_TOKENS, type ModelCall } from "../src/model.ts";
@@ -718,6 +718,48 @@ test("отказ вызова различает секрет, объём и о�
     assert.equal(error.detail, "unreachable");
     return true;
   });
+});
+
+test("кусок прокси внутри JSON не рвёт речь", async () => {
+  const payload = 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"июнь"}}\n\ndata: {"type":"message_stop"}\n\n';
+  const encoded = Buffer.from(payload, "utf8");
+  const splitAt = Buffer.byteLength(payload.slice(0, payload.indexOf("июнь")), "utf8");
+  const parts = [encoded.subarray(0, splitAt), encoded.subarray(splitAt)];
+  const body = Buffer.concat([
+    ...parts.map((part) => Buffer.concat([Buffer.from(`${part.length.toString(16)}\r\n`), part, Buffer.from("\r\n")])),
+    Buffer.from("0\r\n\r\n"),
+  ]);
+  const sockets = new Set<Socket>();
+  const proxy = createNetServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.once("data", () => {
+      socket.end(
+        Buffer.concat([
+          Buffer.from("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n"),
+          body,
+        ]),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => {
+    proxy.listen(0, "127.0.0.1", () => resolve());
+  });
+  try {
+    const call = {
+      ...callFor("anthropic", "http://127.0.0.1:9"),
+      proxyUrl: `http://owner:secret-proxy@127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+    };
+    let text = "";
+    for await (const chunk of liveModel().complete(call, new AbortController().signal)) text += chunk;
+    assert.equal(text, "июнь");
+    assert.equal(text.includes("secret-proxy"), false);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve, reject) => {
+      proxy.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
 });
 
 const drain = async (call: ModelCall, options?: { timeoutMs?: number }): Promise<void> => {
