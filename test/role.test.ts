@@ -321,7 +321,7 @@ test("хранилище прежней формы получает сессию
   });
   assert.ok(roleSession.ok);
   assert.equal(roleSession.session.kind, "role");
-  assert.equal(STORE_VERSION, 9);
+  assert.equal(STORE_VERSION, 10);
 
   const version = new DatabaseSync(join(directory, "store.sqlite"));
   const stored = version.prepare("PRAGMA user_version").get() as { user_version: number };

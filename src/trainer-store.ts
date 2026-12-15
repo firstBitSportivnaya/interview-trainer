@@ -31,7 +31,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 9;
+export const STORE_VERSION = 10;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
 
@@ -128,6 +128,7 @@ function schemaSql(): string {
       name TEXT NOT NULL,
       layer TEXT NOT NULL CHECK (layer IN ('material', 'serviceLayer', 'crib')),
       extracted_text TEXT NOT NULL,
+      text_units INTEGER NOT NULL DEFAULT 0,
       recognized INTEGER NOT NULL DEFAULT 0
     ) STRICT;
 
@@ -642,6 +643,24 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
         ) STRICT;
         CREATE INDEX IF NOT EXISTS dossier_files_dossier ON dossier_files(dossier_id);
       `);
+    },
+  },
+  {
+    version: 10,
+    apply(database) {
+      const columns = database.prepare("PRAGMA table_info(source_files)").all() as Row[];
+      if (columns.length === 0) {
+        return;
+      }
+      const names = new Set(columns.map((row) => textColumn(row, "name")));
+      if (!names.has("text_units")) {
+        database.exec("ALTER TABLE source_files ADD COLUMN text_units INTEGER NOT NULL DEFAULT 0");
+      }
+      const files = database.prepare("SELECT id, extracted_text FROM source_files").all() as Row[];
+      const update = database.prepare("UPDATE source_files SET text_units = ? WHERE id = ?");
+      for (const row of files) {
+        update.run(textColumn(row, "extracted_text").length, textColumn(row, "id"));
+      }
     },
   },
 ];

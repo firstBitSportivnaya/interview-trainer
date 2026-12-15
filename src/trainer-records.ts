@@ -19,6 +19,7 @@ import {
   type SessionStatus,
   type Side,
   type SourceFileRecord,
+  type SourceFileSummary,
   type SourcePlace,
   type TranscriptKind,
   type TranscriptLine,
@@ -80,6 +81,21 @@ function readSourceFileRecord(row: Row, places: SourcePlace[]): SourceFileRecord
     layer,
     extractedText: textColumn(row, "extracted_text"),
     places,
+    recognized: integerColumn(row, "recognized") === 1,
+  };
+}
+
+function readSourceFileSummary(row: Row): SourceFileSummary {
+  const layer = textColumn(row, "layer");
+  if (!isDossierLayer(layer)) {
+    throw new Error("Запись хранилища повреждена");
+  }
+  return {
+    id: textColumn(row, "id"),
+    caseId: textColumn(row, "case_id"),
+    name: textColumn(row, "name"),
+    layer,
+    textUnits: integerColumn(row, "text_units"),
     recognized: integerColumn(row, "recognized") === 1,
   };
 }
@@ -269,6 +285,16 @@ export function trainerRecords(database: DatabaseSync, databaseFile: string) {
       )
       .all(caseId) as Row[];
     return rows.map((row) => readSourceFileRecord(row, loadPlaces(textColumn(row, "id"))));
+  }
+
+  function loadSourceFileSummaries(caseId: string): SourceFileSummary[] {
+    const rows = database
+      .prepare(
+        `SELECT id, case_id, name, layer, text_units, recognized
+         FROM source_files WHERE case_id = ? ORDER BY rowid`,
+      )
+      .all(caseId) as Row[];
+    return rows.map((row) => readSourceFileSummary(row));
   }
 
   function loadUnreadFiles(caseId: string): UnreadFileRecord[] {
@@ -690,6 +716,7 @@ export function trainerRecords(database: DatabaseSync, databaseFile: string) {
     loadPreparationEntry,
     loadProfile,
     loadSession,
+    loadSourceFileSummaries,
     loadSourceFiles,
     loadUnreadFiles,
     portfolioMarked,

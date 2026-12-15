@@ -1,8 +1,8 @@
 # Покрытие Spec Kit
 
-15 декабря 2026. Сверка кода, тестов, ADR и глоссария с уже лежащими спецификациями. Новая функция не заводилась: `.specify/feature.json` указывает на `specs/005-core-modularity`, и `speckit-specify` переписал бы этот указатель.
+15 декабря 2026. Сверка кода, тестов, ADR и глоссария с уже лежащими спецификациями. `.specify/feature.json` указывает на `specs/007-storage-performance`.
 
-Базовое поведение восстановлено в [001](001-trainer-baseline/spec.md) по срезу `a498fe4`. Поздние правила не вписаны в тот текст заново: они лежат в каталогах 002–005, а 001 только ссылается на них.
+Базовое поведение восстановлено в [001](001-trainer-baseline/spec.md) по срезу `a498fe4`. Поздние правила не вписаны в тот текст заново: они лежат в каталогах 002–007, а 001 только ссылается на них.
 
 ## Спецификации
 
@@ -13,25 +13,27 @@
 | 003-dossier-file-versions | Состав файлов утверждённой версии, схема хранилища 9 | T001–T010 отмечены |
 | 004-fragment-index-recovery | Повтор поиска после обрыва, без пересчёта готового файла | T001–T009 отмечены |
 | 005-core-modularity | Общий прогон разбора и запись статуса только в хранилище сессии | T001–T009 отмечены |
+| 006-web-modularity | Прежние страницы и поток при разрезании веба | T001–T008 отмечены |
+| 007-storage-performance | Перечень файлов проекта без полного текста и мест слайдов, схема 10 | T001–T011 отмечены |
 
-Конституция `.specify/memory/constitution.md`, версия 1.2.0, повторяет ADR-0024 и ADR-0025. Принципы I–V в этих пяти спецификациях не противоречат друг другу.
+Конституция `.specify/memory/constitution.md`, версия 1.2.0, повторяет ADR-0024 и ADR-0025. Принципы I–V в этих спецификациях не противоречат друг другу.
 
 ## Код и тесты
 
 | Модуль | Спецификация | Проверки |
 |---|---|---|
-| `src/main.ts`, `src/web.ts` | 001 FR-001, FR-015; 003 FR-004, FR-005 | `test/web.test.ts`, `test/install-path.test.ts`, `test/delete.test.ts` |
+| `src/main.ts`, `src/web.ts`, `src/web-pages.ts` | 001 FR-001, FR-015; 003 FR-004, FR-005; 006; 007 перечень | `test/web.test.ts`, `test/file-list-reads.test.ts`, `test/install-path.test.ts`, `test/delete.test.ts` |
 | `src/model.ts`, `src/os-secret.ts` | 001 FR-002 | `test/model.test.ts`, `test/os-secret.test.ts` |
 | `src/project-file.ts`, `src/recognize.ts` | 001 FR-003 | `test/project-file.test.ts`, `test/recognize.test.ts` |
 | `src/trainer-prompts.ts` | 001 FR-004, FR-007, FR-010, FR-011 | `test/trainer.test.ts`, `test/role.test.ts`, `test/sides.test.ts` |
-| `src/trainer.ts`, `src/trainer-domain.ts` | 001; уточнения 002 и 003 | `test/trainer.test.ts`, `test/session.test.ts`, `test/assignment.test.ts`, `test/role-session.test.ts` |
-| `src/trainer-store.ts`, `src/trainer-records.ts` | 001 FR-014, FR-015; 003 схема 9; 005 FR-005 | `test/store-migration.test.ts`, `test/preparation.test.ts`, `test/core-boundary.test.ts` |
+| `src/trainer.ts`, `src/trainer-domain.ts` | 001; уточнения 002 и 003; 007 | `test/trainer.test.ts`, `test/session.test.ts`, `test/assignment.test.ts`, `test/role-session.test.ts`, `test/file-list-reads.test.ts` |
+| `src/trainer-store.ts`, `src/trainer-records.ts` | 001 FR-014, FR-015; 003 схема 9; 005 FR-005; 007 схема 10 | `test/store-migration.test.ts`, `test/file-list-reads.test.ts`, `test/preparation.test.ts`, `test/core-boundary.test.ts` |
 | `src/trainer-fragments.ts`, `src/embeddings.ts` | 001 FR-008; 004 | `test/fragment.test.ts`, `test/graph.test.ts`, `test/embeddings.test.ts` |
 | `src/trainer-review.ts`, `src/trainer-finish.ts` | 001 FR-012; 002; 005 | `test/review.test.ts`, `test/role-session.test.ts`, `test/core-boundary.test.ts` |
 | `src/character-check.ts`, `src/character-scenarios.ts` | вне сценариев продукта: ручная проверка живой модели | нет отдельной спецификации |
 | `.cursor/hooks/stack-cases.mjs` | вне продукта: журнал уроков агента | `test/stack-cases.test.ts` |
 
-`src/trainer-store.ts` хранит `STORE_VERSION = 9`. Это совпадает со схемой в `specs/003-dossier-file-versions/data-model.md`.
+`src/trainer-store.ts` хранит `STORE_VERSION = 10`. Схема 9 описана в `specs/003-dossier-file-versions/data-model.md`. Колонка `text_units` добавлена в `specs/007-storage-performance/data-model.md`.
 
 ## ADR
 

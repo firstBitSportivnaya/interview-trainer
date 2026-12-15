@@ -50,6 +50,7 @@ import {
   type SessionRecord,
   type SetPortfolioSentResult,
   type SourceFileRecord,
+  type SourceFileSummary,
   type SourcePlace,
   type SpeechEvent,
   type TranscriptKind,
@@ -125,6 +126,7 @@ export type {
   DossierLayerName,
   SourcePlace,
   SourceFileRecord,
+  SourceFileSummary,
   UnreadFileRecord,
   NoteUnreadFileResult,
   AddSourceFileResult,
@@ -209,6 +211,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     loadPreparationEntry,
     loadProfile,
     loadSession,
+    loadSourceFileSummaries,
     loadSourceFiles,
     loadUnreadFiles,
     portfolioMarked,
@@ -222,6 +225,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   } = records;
   const { ensureFragmentIndex, fragmentsForReview, fragmentsForTurn, loadFragmentRows } =
     trainerFragments(database, embeddings, records);
+
+  function readSourceFiles(caseId: string): SourceFileRecord[] {
+    return loadSourceFiles(caseId);
+  }
 
   /**
    * Зовёт модель ключом сессии и отдаёт речь кусками.
@@ -973,9 +980,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         }
         database
           .prepare(
-            "INSERT INTO source_files (id, case_id, name, layer, extracted_text, recognized) VALUES (?, ?, ?, ?, ?, ?)",
+            `INSERT INTO source_files (id, case_id, name, layer, extracted_text, text_units, recognized)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run(file.id, file.caseId, file.name, file.layer, file.extractedText, recognized ? 1 : 0);
+          .run(file.id, file.caseId, file.name, file.layer, file.extractedText, file.extractedText.length, recognized ? 1 : 0);
         const insertPlace = database.prepare(
           "INSERT INTO source_places (file_id, position, slide) VALUES (?, ?, ?)",
         );
@@ -985,13 +993,16 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       return { ok: true, file };
     },
 
-    /** Возвращает файлы проекта в порядке записи. Нет проекта — списка нет. */
-    listSourceFiles(caseId: string): SourceFileRecord[] {
+    /** Возвращает перечень файлов проекта в порядке записи. Текста и мест слайдов в нём нет. */
+    listSourceFiles(caseId: string): SourceFileSummary[] {
       if (!caseExists(caseId)) {
         return [];
       }
-      return loadSourceFiles(caseId);
+      return loadSourceFileSummaries(caseId);
     },
+
+    /** Возвращает полные файлы проекта с текстом и местами слайдов. Нет проекта — списка нет. */
+    readSourceFiles,
 
     /**
      * Убирает файл проекта по ADR-0022.
@@ -1067,7 +1078,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         serviceLayer: draft.serviceLayer.trim(),
         crib: draft.crib.trim(),
       };
-      const sourceFiles = caseId ? loadSourceFiles(caseId) : [];
+      const sourceFiles = caseId ? readSourceFiles(caseId) : [];
       const layers = composeLayers(pasted, sourceFiles);
       if (!caseId || !keyId || (!layers.material && !layers.serviceLayer && !layers.crib)) {
         return { ok: false, reason: "incomplete" };

@@ -156,7 +156,7 @@ test("DOCX попадает в материал проекта, который �
   });
   assert.equal(unread.ok, true);
   assert.equal(unread.ready, false);
-  assert.equal(JSON.stringify(trainer.listSourceFiles(caseId)).includes(PHRASE), false);
+  assert.equal(JSON.stringify(trainer.readSourceFiles(caseId)).includes(PHRASE), false);
   assert.equal(trainer.listUnreadFiles(caseId).some((file) => file.name === name), true);
 
   const taken = await acceptProjectFile(trainer, {
@@ -173,7 +173,7 @@ test("DOCX попадает в материал проекта, который �
   }
   assert.equal(taken.file.layer, "material");
   assert.equal(taken.file.extractedText.includes(PHRASE), true);
-  assert.equal(trainer.listSourceFiles(caseId).some((file) => file.extractedText.includes(PHRASE)), true);
+  assert.equal(trainer.readSourceFiles(caseId).some((file) => file.extractedText.includes(PHRASE)), true);
   assert.equal(trainer.listUnreadFiles(caseId).some((file) => file.name === name), false);
   assert.deepEqual(trainer.readApprovedDossier(caseId), before);
 });
@@ -194,7 +194,7 @@ test("PPTX сохраняет фразу и номер слайда", async () =
   }
   assert.equal(taken.file.extractedText.includes(PHRASE), true);
   assert.equal(taken.file.places.some((place) => place.slide === 2), true);
-  const stored = trainer.listSourceFiles(caseId)[0];
+  const stored = trainer.readSourceFiles(caseId)[0];
   assert.equal(stored?.places.some((place) => place.slide === 2), true);
   assert.equal(stored?.extractedText.includes(PHRASE), true);
 });
@@ -311,7 +311,7 @@ test("PDF без текстового слоя не прочитан и абза
   assert.equal(unread.ok, true);
   assert.equal(unread.ready, false);
   assert.equal(JSON.stringify(unread).includes(PHRASE), false);
-  assert.equal(JSON.stringify(trainer.listSourceFiles(caseId)).includes(PHRASE), false);
+  assert.equal(JSON.stringify(trainer.readSourceFiles(caseId)).includes(PHRASE), false);
   assert.equal(trainer.listSourceFiles(caseId).some((file) => file.name === "скан.pdf"), false);
   assert.equal(trainer.listUnreadFiles(caseId).some((file) => file.name === "скан.pdf"), true);
   assert.deepEqual(trainer.readApprovedDossier(caseId), before);
@@ -460,7 +460,7 @@ test("номер слайда, который не помещается в хр�
   if (saved.ok) {
     assert.deepEqual(saved.file.places, [{ slide: 2 }]);
   }
-  assert.deepEqual(trainer.listSourceFiles(caseId)[0]?.places, [{ slide: 2 }]);
+  assert.deepEqual(trainer.readSourceFiles(caseId)[0]?.places, [{ slide: 2 }]);
 });
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -728,11 +728,13 @@ test("прежний файл остаётся и без отметки расп
 
   const trainer = openTrainer(directory);
   opened.push(trainer);
-  const stored = trainer.listSourceFiles("case-1");
-  assert.equal(stored.length, 1);
-  assert.equal(stored[0]?.name, "заметка.txt");
+  const summary = trainer.listSourceFiles("case-1");
+  assert.equal(summary.length, 1);
+  assert.equal(summary[0]?.name, "заметка.txt");
+  assert.equal(summary[0]?.textUnits, PHRASE.length);
+  assert.equal(summary[0]?.recognized, false);
+  const stored = trainer.readSourceFiles("case-1");
   assert.equal(stored[0]?.extractedText, PHRASE);
-  assert.equal(stored[0]?.recognized, false);
   assert.equal(trainer.readCase("case-1")?.title, "Склад");
 });
 
