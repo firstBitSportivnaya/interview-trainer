@@ -11,6 +11,7 @@ import { Agent, request as httpRequest, type Server } from "node:http";
 import { ABSENT_FACT, DRAFT_LIMIT, openTrainer } from "../src/trainer.ts";
 import { ModelFailure } from "../src/model.ts";
 import { FILE_BODY_LIMIT, startWeb, TEXT_BODY_LIMIT } from "../src/web.ts";
+import { MODEL_DETAIL_TEXT } from "../src/web-pages.ts";
 import { withoutTime } from "./records.ts";
 
 const directories: string[] = [];
@@ -2481,7 +2482,7 @@ test("обзор читает установку, а ключ и прокси о
     const address = server.address() as AddressInfo;
     const base = `http://127.0.0.1:${address.port}`;
     const headers = { "content-type": "application/x-www-form-urlencoded", origin: base };
-    const steps = ["Создайте проект.", "Утвердите досье.", "Откройте сессию."];
+    const steps = ["Создайте проект.", "Сохраните ключ.", "Утвердите досье.", "Откройте сессию."];
 
     const empty = await (await fetch(base)).text();
     assertShell(empty, "Обзор");
@@ -4485,6 +4486,131 @@ test("предупреждение о поиске показывается то
     assert.match(await (await fetch(url)).text(), /только текст досье без поиска по файлам/);
     assert.ok(trainer.approveDossier(layers).ok);
     assert.doesNotMatch(await (await fetch(url)).text(), /без поиска по файлам/);
+  } finally {
+    await close(server);
+  }
+});
+
+/** Прогоняет `showOpeningFailure` из отданной страницы на узком DOM. */
+function linkedFailure(page: string, text: string): string {
+  const start = page.indexOf("function showOpeningFailure");
+  const end = page.indexOf("async function openFirst");
+  assert.ok(start >= 0 && end > start);
+  const openingBox = fakeElement();
+  const document = {
+    createElement: () => fakeElement(),
+    createTextNode: (value: string) => ({ textContent: value, href: "", children: [] as FakeNode[] }),
+  };
+  const show = new Function(
+    "openingBox",
+    "document",
+    `${page.slice(start, end)}\nreturn showOpeningFailure;`,
+  )(openingBox, document) as (value: string) => void;
+  show(text);
+  assert.equal(openingBox.className, "error-box");
+  return openingBox.children
+    .map((child) => (child.href ? `<a href="${child.href}">${child.textContent}</a>` : child.textContent))
+    .join("");
+}
+
+type FakeNode = {
+  className: string;
+  href: string;
+  textContent: string;
+  children: FakeNode[];
+  append: (...nodes: FakeNode[]) => void;
+};
+
+function fakeElement(): FakeNode {
+  const children: FakeNode[] = [];
+  const node: FakeNode = {
+    className: "",
+    href: "",
+    children,
+    append(...nodes) {
+      children.push(...nodes);
+    },
+    get textContent() {
+      return children.map((child) => child.textContent).join("");
+    },
+    set textContent(value: string) {
+      children.length = 0;
+      if (value) children.push({ textContent: value, href: "", children: [], className: "", append() {} });
+    },
+  };
+  return node;
+}
+
+test("следующий шаг ведёт ссылкой, а пустая сессия не красит завершение", async () => {
+  const trainer = start(tempDirectory());
+  const saved = trainer.saveCase({ customerName: "Север", title: "Склад", characters: ["Анна"] });
+  assert.ok(saved.ok);
+  const server = await startWeb(trainer);
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const project = await (await fetch(`${base}/cases/${saved.caseRecord.id}`)).text();
+    const keyStep = project.indexOf('<a class="primary" href="/keys">Сохранить ключ</a>');
+    const portfolio = project.indexOf("портфолио уже отправлено");
+    assert.ok(keyStep >= 0);
+    assert.ok(portfolio > keyStep);
+    assert.match(project, /<a href="\/keys">Сначала сохраните ключ\.<\/a>/);
+
+    const sessions = await (await fetch(`${base}/sessions`)).text();
+    assert.equal(sessions.includes("Сессий по проектам пока нет."), true);
+    assert.match(sessions, new RegExp(`<a href="/cases/${saved.caseRecord.id}">Север — Склад</a>`));
+
+    const roles = await (await fetch(`${base}/roles`)).text();
+    assert.equal(/<a href="\/sessions"[^>]*aria-current/.test(roles), false);
+    assert.equal(roles.includes("<strong>Сессия по роли</strong>"), true);
+    assert.equal(roles.includes("Сохранить текст роли «аналитик»"), true);
+
+    const cases = await (await fetch(`${base}/cases`)).text();
+    assert.equal(cases.includes("<h2>Новый заказчик</h2>"), false);
+    assert.equal(cases.includes("<h2>Ещё один проект</h2>"), false);
+    assert.match(cases, /Север — <a href="\/cases\/[^"]+">Склад<\/a>/);
+
+    assert.ok(
+      trainer.saveKey({
+        protocol: "anthropic",
+        baseAddress: "https://api.anthropic.com",
+        modelName: "claude-sonnet",
+        secret: "sk-ant-api03-secret-WXYZ",
+      }).ok,
+    );
+    const keyId = trainer.listKeys()[0]?.id;
+    assert.ok(keyId);
+    const approved = trainer.approveDossier({
+      caseId: saved.caseRecord.id,
+      material: "Склад принимает паллеты.",
+      serviceLayer: "",
+      crib: "",
+    });
+    assert.ok(approved.ok);
+    const opened = trainer.openSession({
+      caseId: saved.caseRecord.id,
+      dossierId: approved.dossier.id,
+      side: "заказчик",
+      character: "Анна",
+      role: "аналитик",
+      executorId: "владелец",
+      keyId,
+    });
+    assert.ok(opened.ok);
+    const page = await (await fetch(`${base}/sessions/${opened.session.id}`)).text();
+    assert.match(page, /<button type="submit">Закончить сессию<\/button>/);
+    assert.equal(page.includes('class="primary">Закончить сессию'), false);
+    assert.match(page, /openingBox\.className = "error-box"/);
+    assert.equal(
+      linkedFailure(page, MODEL_DETAIL_TEXT.auth),
+      'Секрет ключа не принят. Откройте <a href="/keys">страницу ключей</a> и запишите секрет заново.',
+    );
+    assert.equal(
+      linkedFailure(page, "Проверьте адрес на странице ключей."),
+      'Проверьте адрес на <a href="/keys">странице ключей</a>.',
+    );
+    assert.equal(linkedFailure(page, "Первый вопрос не открылся."), "Первый вопрос не открылся.");
+    assert.match(page, /#4a5164/);
+    assert.match(page, /#3f4658/);
   } finally {
     await close(server);
   }

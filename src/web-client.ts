@@ -66,14 +66,30 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
     }
     ${
       needsOpening
-        ? `async function openFirst() {
+        ? `function showOpeningFailure(text) {
+      openingBox.className = "error-box";
+      openingBox.textContent = "";
+      const pattern = /страниц[еу] ключей/g;
+      let last = 0;
+      for (const match of text.matchAll(pattern)) {
+        const index = match.index ?? 0;
+        if (index > last) openingBox.append(document.createTextNode(text.slice(last, index)));
+        const link = document.createElement("a");
+        link.href = "/keys";
+        link.textContent = match[0];
+        openingBox.append(link);
+        last = index + match[0].length;
+      }
+      if (last < text.length) openingBox.append(document.createTextNode(text.slice(last)));
+    }
+    async function openFirst() {
       try {
         const response = await fetch(openingUrl, {
           method: "POST",
           headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/event-stream" },
         });
         if (!response.ok) {
-          openingBox.textContent = "Первый вопрос не открылся.";
+          showOpeningFailure("Первый вопрос не открылся.");
           return;
         }
         const reader = response.body.getReader();
@@ -87,7 +103,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
           pending = consume(pending, (name, data) => {
             if (name === "failure") {
               openingFailed = true;
-              openingBox.textContent = data;
+              showOpeningFailure(data);
             } else if (name === "message") openingBox.append(document.createTextNode(data));
           });
         }
@@ -96,7 +112,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
         openingBox.textContent = "";
         remember(voiceLabel, spoken, "вопрос");
       } catch {
-        if (!openingBox.textContent) openingBox.textContent = "Первый вопрос не открылся.";
+        if (!openingBox.textContent) showOpeningFailure("Первый вопрос не открылся.");
       }
     }
     openFirst();`
