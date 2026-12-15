@@ -288,10 +288,17 @@ const SHELL_SECTIONS: Array<{ id: ShellSection; label: string; href: string }> =
 const SHELL_ICONS = ["◫", "▤", "◉", "▧", "♙", "⌘"] as const;
 
 /** Оболочка установки: вид макета, шесть разделов, крошка и подпись локальной установки. */
-function page(title: string, body: string, section: ShellSection): string {
+function page(
+  title: string,
+  body: string,
+  section: ShellSection,
+  options?: { crumb?: string; navCurrent?: boolean },
+): string {
   const current = SHELL_SECTIONS.find((item) => item.id === section) ?? SHELL_SECTIONS[0];
+  const crumb = options?.crumb ?? current.label;
+  const navCurrent = options?.navCurrent !== false;
   const link = (item: (typeof SHELL_SECTIONS)[number], index: number): string => {
-    const mark = item.id === section ? ` aria-current="page"` : "";
+    const mark = navCurrent && item.id === section ? ` aria-current="page"` : "";
     return `<a href="${item.href}"${mark}><span aria-hidden="true">${SHELL_ICONS[index]}</span>${item.label}</a>`;
   };
   const workspace = SHELL_SECTIONS.slice(0, 4)
@@ -307,7 +314,7 @@ function page(title: string, body: string, section: ShellSection): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
   <style>
-    :root { --bg: #f5f6fa; --ink: #191c2c; --muted: #73798c; --line: #e8eaf1; --purple: #6555e8; --purple-dark: #5140d4; --soft: #f1efff; --shadow: 0 6px 25px #28284a08; }
+    :root { --bg: #f5f6fa; --ink: #191c2c; --muted: #4a5164; --line: #e8eaf1; --purple: #6555e8; --purple-dark: #5140d4; --soft: #f1efff; --shadow: 0 6px 25px #28284a08; }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
     button, input, select, textarea { font: inherit; }
@@ -321,12 +328,12 @@ function page(title: string, body: string, section: ShellSection): string {
     aside { position: sticky; top: 0; height: 100vh; overflow: auto; background: #fff; border-right: 1px solid var(--line); padding: 27px 16px 20px; display: flex; flex-direction: column; gap: 32px; }
     .brand { display: flex; align-items: center; gap: 11px; margin: 0; padding: 0 9px; font-size: 15px; font-weight: 800; line-height: 1.25; }
     .logo { height: 37px; width: 37px; display: grid; place-items: center; background: var(--purple); color: #fff; border-radius: 12px; font-size: 20px; }
-    .brand small { display: block; font-size: 11px; color: #9297a5; font-weight: 500; margin-top: 3px; }
-    .nav-title { color: #9da2b1; font-size: 10px; font-weight: 800; letter-spacing: 0.11em; text-transform: uppercase; padding: 0 12px; margin: 18px 0 10px; }
+    .brand small { display: block; font-size: 11px; color: #4a5164; font-weight: 500; margin-top: 3px; }
+    .nav-title { color: #4a5164; font-size: 10px; font-weight: 800; letter-spacing: 0.11em; text-transform: uppercase; padding: 0 12px; margin: 18px 0 10px; }
     nav .nav-title:first-child { margin-top: 0; }
     aside nav { display: grid; gap: 4px; }
     .crumb { display: block; }
-    nav a { display: flex; align-items: center; gap: 12px; text-decoration: none; border-radius: 10px; color: #777d90; padding: 11px 12px; font-weight: 600; }
+    nav a { display: flex; align-items: center; gap: 12px; text-decoration: none; border-radius: 10px; color: #3f4658; padding: 11px 12px; font-weight: 600; }
     nav a:hover { background: #f7f7fb; }
     nav a[aria-current="page"] { color: var(--purple); background: var(--soft); }
     nav a span[aria-hidden="true"] { font-size: 18px; width: 20px; text-align: center; }
@@ -337,7 +344,7 @@ function page(title: string, body: string, section: ShellSection): string {
     .sidebar-bottom small { display: block; color: var(--muted); font-weight: 500; }
     .workspace { min-width: 0; }
     header { min-height: 76px; background: #fff; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 44px; }
-    .crumb { margin: 0; color: #a0a4b2; }
+    .crumb { margin: 0; color: #4a5164; }
     .crumb strong { color: #565c70; font-weight: 600; }
     .local { margin: 0; color: var(--muted); font-size: 12px; }
     .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #37bd92; margin-right: 7px; }
@@ -369,7 +376,7 @@ function page(title: string, body: string, section: ShellSection): string {
     .hero { background: var(--soft); border-radius: 16px; padding: 28px; margin: 0 0 28px; }
     .hero h2 { margin: 6px 0; font-size: 22px; }
     .status { display: inline-block; border-radius: 999px; padding: 2px 10px; background: #e7f7f1; color: #198b69; font-size: 12px; font-weight: 700; }
-    .status.warn { background: #fff6e8; color: #9a6b12; }
+    .status.warn { background: #fff6e8; color: #8a5a0c; }
     .project { display: block; padding: 16px 0 4px; border-top: 1px solid var(--line); }
     .project-top { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
     .project-top > div { flex: 1; min-width: 10rem; }
@@ -449,7 +456,7 @@ function page(title: string, body: string, section: ShellSection): string {
     </aside>
     <div class="workspace">
       <header>
-        <nav class="crumb" aria-label="Крошка">Тренажёр / <strong>${current.label}</strong></nav>
+        <nav class="crumb" aria-label="Крошка">Тренажёр / <strong>${escapeHtml(crumb)}</strong></nav>
         <p class="local"><span class="dot" aria-hidden="true"></span>Локальная установка владельца</p>
       </header>
       <main>
@@ -646,12 +653,24 @@ function sessionLinks(trainer: Trainer, sessions: SessionRecord[]): string {
 /** Список сессий установки. Сам не открывает последнюю сессию. */
 export function renderSessionIndex(trainer: Trainer): string {
   const sessions = trainer.listSessions();
+  const cases = trainer.listCases();
   const roleSessions = sessions.filter((session) => session.kind === "role");
   const projectSessions = sessions.filter((session) => session.kind === "project");
   const roleItems =
     roleSessions.length === 0 ? "<p>Сессий по роли пока нет.</p>" : sessionLinks(trainer, roleSessions);
+  const projectLinks =
+    projectSessions.length === 0 && cases.length > 0
+      ? `<ul>${cases
+          .map(
+            (item) =>
+              `<li><a href="${escapeHtml(casePath(item.id))}">${escapeHtml(`${item.customerName} — ${item.title}`)}</a></li>`,
+          )
+          .join("")}</ul>`
+      : "";
   const projectItems =
-    projectSessions.length === 0 ? "<p>Сессий по проектам пока нет.</p>" : sessionLinks(trainer, projectSessions);
+    projectSessions.length === 0
+      ? `<p>Сессий по проектам пока нет.</p>${projectLinks}`
+      : sessionLinks(trainer, projectSessions);
   return page(
     "Сессия",
     `${pageHeading("Сессия", { eyebrow: "Сессия" })}
@@ -691,7 +710,7 @@ export function renderRoles(trainer: Trainer, error?: string, textError?: string
       <label>${escapeHtml(role)}
         <textarea name="text">${escapeHtml(trainer.readRoleText(role))}</textarea>
       </label>
-      <button type="submit">Сохранить текст роли</button>
+      <button type="submit">Сохранить текст роли «${escapeHtml(role)}»</button>
     </form>`,
   ).join("");
   const openForm =
@@ -745,11 +764,12 @@ export function renderRoles(trainer: Trainer, error?: string, textError?: string
     </section>
     <p><a href="/sessions">Все сессии</a></p>`,
     "session",
+    { crumb: "Сессия по роли", navCurrent: false },
   );
 }
 
 /** Постоянные шаги обзора. В ход подготовки и в досье не пишутся. */
-const OVERVIEW_STEPS = ["Создайте проект.", "Утвердите досье.", "Откройте сессию."] as const;
+const OVERVIEW_STEPS = ["Создайте проект.", "Сохраните ключ.", "Утвердите досье.", "Откройте сессию."] as const;
 
 /** Карточка читает проект, досье, голоса заказчика и сессии. Отдельной записи у неё нет. */
 function projectCard(trainer: Trainer, item: CaseRecord): string {
@@ -851,7 +871,7 @@ export function renderOverview(trainer: Trainer): string {
       </div>
       <section class="card">
         <h2>Как начать</h2>
-        <p>Три шага до первой сессии.</p>
+        <p>Шаги до первой сессии.</p>
         <ol class="steps how-start">${steps}</ol>
       </section>
     </div>`,
@@ -922,7 +942,7 @@ export function renderCases(trainer: Trainer, error?: string, deleteError?: stri
           .join("")}</ul>`;
   const addCase =
     customers.length === 0
-      ? "<p>Сначала заведите заказчика.</p>"
+      ? ""
       : `<button type="button" data-open="new-case">Ещё один проект</button>
         ${shellDialog(
           "new-case",
@@ -944,24 +964,19 @@ export function renderCases(trainer: Trainer, error?: string, deleteError?: stri
           <button type="submit" class="primary">Добавить проект</button>
         </form>`,
         )}`;
+  const noCustomerHint = customers.length === 0 ? "<p>Сначала заведите заказчика.</p>" : "";
 
   return page(
     "Проекты",
     `${pageHeading("Проекты", {
       eyebrow: "Проекты",
       subtitle: "Заказчик и первый проект заводятся вместе. Следующий проект остаётся у того же заказчика.",
+      actions: `${firstProjectForm()}${addCase}`,
     })}
+    ${noCustomerHint}
     ${notice(error)}
     ${notice(deleteError)}
     ${done(deleted)}
-    <section class="card">
-      <h2>Новый заказчик</h2>
-      ${firstProjectForm()}
-    </section>
-    <section class="card">
-      <h2>Ещё один проект</h2>
-      ${addCase}
-    </section>
     <section class="card">
       <h2>Все проекты</h2>
       ${items}
@@ -1019,7 +1034,7 @@ function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string
     .join("");
   const form =
     keys.length === 0
-      ? "<p>Сначала сохраните ключ.</p>"
+      ? '<p><a href="/keys">Сначала сохраните ключ.</a></p>'
       : `<form method="post" action="${escapeHtml(casePath(item.id, "/session"))}">
           <label>Сторона
             <select name="side" required>
@@ -1287,7 +1302,8 @@ export function renderSession(trainer: Trainer, session: SessionRecord, error?: 
   const key = trainer.listKeys().find((itemKey) => itemKey.id === session.keyId);
   const keyLabel = key ? `${PROTOCOL_LABEL[key.protocol]} — ${key.modelName}` : "ключ сессии не найден";
   const open = session.status === "open";
-  const needsOpening = open && !lines.some((line) => line.kind === "вопрос");
+  const hasQuestion = lines.some((line) => line.kind === "вопрос");
+  const needsOpening = open && !hasQuestion;
   const title = roleSession ? `Сессия по роли: ${session.role}` : item ? `${item.customerName} — ${item.title}` : "Сессия";
   const voiceLabel = roleSession ? "Интервьюер по роли" : "Персонаж";
   const voiceLetter = roleSession ? "И" : "П";
@@ -1304,7 +1320,7 @@ export function renderSession(trainer: Trainer, session: SessionRecord, error?: 
     </div>`
     : "";
   const finish = open
-    ? `<form method="post" action="/sessions/${encodeURIComponent(session.id)}/finish"><button type="submit" class="primary">Закончить сессию</button></form>`
+    ? `<form method="post" action="/sessions/${encodeURIComponent(session.id)}/finish"><button type="submit"${hasQuestion ? ' class="primary"' : ""}>Закончить сессию</button></form>`
     : "";
   const back = roleSession
     ? `<a href="/roles">К сессии по роли</a>`
@@ -1536,7 +1552,7 @@ export function renderCase(
   const files = trainer.listSourceFiles(item.id);
   const draftForm =
     keys.length === 0
-      ? `<p>Сначала сохраните ключ.</p>${paste ? layerAreas(paste) : ""}`
+      ? `<p><a href="/keys">Сначала сохраните ключ.</a></p>${paste ? layerAreas(paste) : ""}`
       : `<form id="draft" method="post" action="${escapeHtml(casePath(item.id, "/draft"))}">
           ${layerAreas(paste ?? { material: "", serviceLayer: "", crib: "" })}
           <label>Ключ
@@ -1562,7 +1578,7 @@ export function renderCase(
     `${pageHeading(`${item.customerName} — ${item.title}`, {
       eyebrow: "Проекты",
       subtitle: `Голоса заказчика: ${customerVoices(item.characters).join(", ")}`,
-      actions: `<button type="button" data-open="project-file">Добавить файл</button>${openLink}`,
+      actions: `${keys.length === 0 ? '<a class="primary" href="/keys">Сохранить ключ</a>' : ""}<button type="button" data-open="project-file">Добавить файл</button>${openLink}`,
     })}
     ${notice(deleteError)}
     ${done(deleted)}
