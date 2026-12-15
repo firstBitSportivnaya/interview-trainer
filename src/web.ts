@@ -68,7 +68,7 @@ type Trainer = {
     draft: { caseId: string; keyId: string } & DossierLayers,
     onText?: (received: number) => void,
   ): Promise<DraftDossierResult>;
-  approveDossier(draft: { caseId: string } & DossierLayers): ApproveDossierResult;
+  approveDossier(draft: { caseId: string; filesRevision?: string } & DossierLayers): ApproveDossierResult;
   readApprovedDossier(caseId: string): DossierRecord | undefined;
   readDossier(dossierId: string): DossierRecord | undefined;
   openSession(draft: {
@@ -1108,6 +1108,7 @@ function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string
   return `<section class="card">
     <h2>Утверждённое досье</h2>
     <p><span class="status">Досье утверждено</span></p>
+    ${dossier.filesUnknown ? '<p role="alert">Состав файлов этой версии неизвестен. Новая сессия будет использовать только текст досье без поиска по файлам. Для поиска соберите и утвердите новый черновик.</p>' : ""}
     <form method="get" action="${escapeHtml(casePath(item.id))}" aria-label="Слои досье">
       ${buttons}
     </form>
@@ -1859,7 +1860,7 @@ function renderCase(
   const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
   const draftForm =
     keys.length === 0
-      ? "<p>Сначала сохраните ключ.</p>"
+      ? `<p>Сначала сохраните ключ.</p>${paste ? layerAreas(paste) : ""}`
       : `<form id="draft" method="post" action="${escapeHtml(casePath(item.id, "/draft"))}">
           ${layerAreas(paste ?? { material: "", serviceLayer: "", crib: "" })}
           <label>Ключ
@@ -1944,7 +1945,7 @@ function renderCase(
 }
 
 /** Страница правки. Утверждение записывает текст из этих полей, не ответ модели сам по себе. */
-function renderDraft(item: CaseRecord, draft: DossierLayers, error?: string): string {
+function renderDraft(item: CaseRecord, draft: DossierLayers & { filesRevision?: string }, error?: string): string {
   return page(
     item.title,
     `${pageHeading(`${item.customerName} — ${item.title}`, {
@@ -1954,6 +1955,7 @@ function renderDraft(item: CaseRecord, draft: DossierLayers, error?: string): st
     <div class="card sheet">
     ${notice(error)}
     <form method="post" action="${escapeHtml(casePath(item.id, "/approve"))}">
+      ${draft.filesRevision ? `<input type="hidden" name="filesRevision" value="${escapeHtml(draft.filesRevision)}">` : ""}
       ${layerAreas(draft)}
       <button type="submit" class="primary">Утвердить досье</button>
     </form>
@@ -2779,13 +2781,24 @@ function approveDossierForm(
     refuse(request, response, 404);
     return;
   }
-  const approved = trainer.approveDossier({ caseId: item.id, ...layersFrom(fields) });
+  const layers = layersFrom(fields);
+  const filesRevision = fields.get("filesRevision") ?? undefined;
+  const approved = trainer.approveDossier({
+    caseId: item.id,
+    ...layers,
+    filesRevision: filesRevision ?? (trainer.listSourceFiles(item.id).length ? "" : undefined),
+  });
   if (!approved.ok) {
     if (approved.reason === "missing") {
       refuse(request, response, 404);
       return;
     }
-    sendHtml(response, renderDraft(item, layersFrom(fields), APPROVE_ERROR[approved.reason]));
+    if (approved.reason === "filesChanged") {
+      const message = "Файлы проекта изменились. Правки сохранены в полях ниже. Соберите черновик заново и проверьте его перед утверждением.";
+      sendHtml(response, renderCase(trainer, item, message, { ...layers, keyId: "" }));
+      return;
+    }
+    sendHtml(response, renderDraft(item, { ...layers, filesRevision }, APPROVE_ERROR[approved.reason]));
     return;
   }
   redirect(response, casePath(item.id));

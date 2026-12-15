@@ -198,6 +198,11 @@ test("отзыв не трогает открытую сессию и закры
       extractedText: HELD_FILE,
     }).ok,
   );
+  const initial = trainer.readApprovedDossier(prepared.caseId);
+  assert.ok(initial);
+  const heldVersion = trainer.approveDossier(initial);
+  assert.ok(heldVersion.ok);
+  prepared.dossierId = heldVersion.dossier.id;
   assert.deepEqual(trainer.assignExecutor({ executorId: EXECUTOR, caseId: prepared.caseId }), { ok: true });
   const openedSession = openFor(trainer, prepared, EXECUTOR);
   assert.ok(openedSession.ok);
