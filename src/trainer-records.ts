@@ -14,6 +14,7 @@ import {
   type PreparationRecord,
   type ReviewFacts,
   type ReviewRecord,
+  type RolePreparationEntryKind,
   type SessionRecord,
   type SessionStatus,
   type Side,
@@ -566,8 +567,116 @@ export function trainerRecords(database: DatabaseSync, databaseFile: string) {
     }
   }
 
+  /** Дописывает факты разбора в ход сессии по роли. Правок досье здесь нет. */
+  function applyRoleReviewFacts(session: SessionRecord, facts: ReviewFacts): void {
+    const coveredBodies = new Set<string>();
+    const findGap = database.prepare(
+      `SELECT body FROM role_preparation_entries
+       WHERE id = ? AND role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         AND kind = 'gap' AND status = 'open'`,
+    );
+    const closeGap = database.prepare(
+      `UPDATE role_preparation_entries SET status = 'closed'
+       WHERE id = ? AND role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         AND kind = 'gap' AND status = 'open'`,
+    );
+    for (const id of facts.covered) {
+      const row = findGap.get(
+        id,
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+      ) as Row | undefined;
+      if (!row) {
+        continue;
+      }
+      coveredBodies.add(textColumn(row, "body"));
+      closeGap.run(
+        id,
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+      );
+    }
+    const insert = database.prepare(
+      `INSERT INTO role_preparation_entries (
+         id, role, executor_id, configuration, knowledge_area, kind, body, status
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open')`,
+    );
+    const sameOpen = database.prepare(
+      `SELECT id FROM role_preparation_entries
+       WHERE role = ? AND executor_id = ? AND configuration = ? AND knowledge_area = ?
+         AND kind = ? AND status = 'open' AND body = ?`,
+    );
+    const add = (kind: RolePreparationEntryKind, body: string): void => {
+      const text = body.trim();
+      if (!text || (kind === "gap" && coveredBodies.has(text))) {
+        return;
+      }
+      const existing = sameOpen.get(
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+        kind,
+        text,
+      );
+      if (existing) {
+        return;
+      }
+      insert.run(
+        randomUUID(),
+        session.role,
+        session.executorId,
+        session.configuration,
+        session.knowledgeArea,
+        kind,
+        text,
+      );
+    };
+    for (const gap of facts.gaps) {
+      add("gap", gap);
+    }
+    for (const item of facts.watch) {
+      add("watch", item);
+    }
+    for (const item of facts.divergence) {
+      add("divergence", item);
+    }
+    add("line", facts.line);
+  }
+
+  /**
+   * Пишет разбор, только если сессия ещё открыта.
+   * Повтор или чужое завершение оставляет прежний статус и ход.
+   */
+  function saveFinishedReview(
+    sessionId: string,
+    prose: string,
+    facts: ReviewFacts | undefined,
+    apply: (session: SessionRecord, facts: ReviewFacts) => void,
+  ): void {
+    inTransaction(database, () => {
+      const stillOpen = loadSession(sessionId);
+      if (!stillOpen || stillOpen.status !== "open") {
+        throw new Error("Сессия уже закончена");
+      }
+      database
+        .prepare(
+          "UPDATE sessions SET status = 'finished', review = ?, review_facts = ? WHERE id = ? AND status = 'open'",
+        )
+        .run(prose, facts ? JSON.stringify(facts) : "", sessionId);
+      if (facts) {
+        apply(stillOpen, facts);
+      }
+    });
+  }
+
   return {
     applyReviewFacts,
+    applyRoleReviewFacts,
     assignmentExists,
     caseExists,
     caseQuery,
@@ -590,5 +699,6 @@ export function trainerRecords(database: DatabaseSync, databaseFile: string) {
     recordWhileOpen,
     rememberSessionFiles,
     sameUnanswered,
+    saveFinishedReview,
   };
 }
