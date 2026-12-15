@@ -8,7 +8,7 @@
 
 > Прочитай AGENTS.md и .agents/skills/speckit-specify/SKILL.md. Выполни инструкции второго файла. Аргумент — поиск по названию проекта.
 
-Проверьте полученный `specs/<номер>-<название>/spec.md`. По необходимости вызовите `speckit-clarify`. Затем отдельными сообщениями запустите `speckit-plan`, `speckit-tasks` и `speckit-analyze`. После проверки плана и задач можно вызвать `speckit-implement`. Для issue действует порядок из [AGENTS.md](../AGENTS.md).
+Проверьте полученный `specs/<номер>-<название>/spec.md`. По необходимости вызовите `speckit-clarify`. Затем отдельными сообщениями запустите `speckit-plan`, `speckit-tasks` и `speckit-analyze`. После проверки плана и задач можно вызвать `speckit-implement`. Когда задачи этой функции выполнены, вызовите `speckit-converge`: навык `.agents/skills/speckit-converge/SKILL.md` сверяет код со `spec.md`, `plan.md` и `tasks.md` каталога из `.specify/feature.json` и дописывает в `tasks.md` только оставшуюся работу. Перед этим указатель должен смотреть на эту функцию, а не на базовый срез. Базовую спецификацию `specs/001-trainer-baseline` так не сверяют: поздние правила живут в следующих каталогах. Карта уже описанного поведения — [specs/coverage.md](../specs/coverage.md). Для issue действует порядок из [AGENTS.md](../AGENTS.md).
 
 ## Что установлено
 
