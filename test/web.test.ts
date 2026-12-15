@@ -85,6 +85,16 @@ after(() => {
 
 const SHELL_LABELS = ["Обзор", "Проекты", "Сессия", "Разбор", "Профиль", "Ключи"] as const;
 
+function contrastRatio(foreground: string, background: string): number {
+  const channel = (hex: string, shift: number) => {
+    const value = ((Number.parseInt(hex.slice(1), 16) >> shift) & 255) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = (hex: string) => 0.2126 * channel(hex, 16) + 0.7152 * channel(hex, 8) + 0.0722 * channel(hex, 0);
+  const [lighter, darker] = [luminance(foreground), luminance(background)].sort((left, right) => right - left);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 function assertShell(html: string, current: (typeof SHELL_LABELS)[number]): void {
   const nav = html.match(/<nav aria-label="Разделы">([\s\S]*?)<\/nav>/)?.[1] ?? "";
   for (const label of SHELL_LABELS) {
@@ -96,6 +106,15 @@ function assertShell(html: string, current: (typeof SHELL_LABELS)[number]): void
     new RegExp(`<nav class="crumb" aria-label="Крошка">Тренажёр / <strong>${current}</strong></nav>`),
   );
   assert.equal(html.includes("Локальная установка владельца"), true);
+  assert.equal(html.includes('class="dot"'), false);
+  assert.equal(html.includes("Inter,"), false);
+  assert.match(html, /main a \{ color: var\(--purple\); font-weight: 600; text-decoration: underline/);
+  assert.match(html, /button\.primary, a\.primary \{[^}]*text-decoration: none/);
+  assert.equal(html.includes("#78716c"), false);
+  assert.equal(html.includes("#a8a29e"), false);
+  assert.match(html, /\.steps li \{[^}]*border-radius: 12px;[^}]*color: var\(--muted\)/);
+  assert.ok(contrastRatio("#4a5164", "#ffffff") >= 4.5);
+  assert.ok(contrastRatio("#191c2c", "#f1efff") >= 4.5);
   assert.equal(html.includes("ДЕМО-МАКЕТ"), false);
   assert.equal(html.includes("не сохранен"), false);
   assert.equal(html.includes("не сохранено"), false);
@@ -1143,6 +1162,8 @@ test("страница проекта ставит и снимает отмет�
     const before = await (await fetch(`${base}/cases/${saved.caseRecord.id}`)).text();
     assert.equal(before.includes("Отметка «портфолио уже отправлено» снята."), true);
     assert.equal(before.includes("Поставить отметку «портфолио уже отправлено»"), true);
+    assert.equal(before.includes("Снять отметку «портфолио уже отправлено»"), false);
+    assert.ok(before.indexOf("<h2>Дополнительно</h2>") > before.indexOf('class="columns"'));
 
     const foreign = await fetch(`${base}/cases/${saved.caseRecord.id}/portfolio`, {
       method: "POST",
@@ -1178,6 +1199,8 @@ test("страница проекта ставит и снимает отмет�
     const markedPage = await marked.text();
     assert.equal(marked.status, 200);
     assert.equal(markedPage.includes("Отметка «портфолио уже отправлено» стоит."), true);
+    assert.equal(markedPage.includes("Снять отметку «портфолио уже отправлено»"), true);
+    assert.equal(markedPage.includes("Поставить отметку «портфолио уже отправлено»"), false);
     assert.equal(trainer.readCase(saved.caseRecord.id)?.portfolioSent, true);
     assert.deepEqual(trainer.readApprovedDossier(saved.caseRecord.id), approved.dossier);
 
@@ -1189,7 +1212,89 @@ test("страница проекта ставит и снимает отмет�
     const clearedPage = await cleared.text();
     assert.equal(cleared.status, 200);
     assert.equal(clearedPage.includes("Отметка «портфолио уже отправлено» снята."), true);
+    assert.equal(clearedPage.includes("Поставить отметку «портфолио уже отправлено»"), true);
+    assert.equal(clearedPage.includes("Снять отметку «портфолио уже отправлено»"), false);
     assert.equal(trainer.readCase(saved.caseRecord.id)?.portfolioSent, false);
+  } finally {
+    await close(server);
+  }
+});
+
+function overviewMark(html: string, text: string): "done" | "current" | "upcoming" {
+  const escaped = text.replaceAll(".", "\\.");
+  const match = html.match(new RegExp(`<li([^>]*)><span class="step-num">\\d+</span> ${escaped}</li>`));
+  assert.ok(match, text);
+  const attrs = match[1] ?? "";
+  if (attrs.includes('class="current"')) {
+    assert.equal(attrs.includes('aria-current="step"'), true);
+    return "current";
+  }
+  assert.equal(attrs.includes("aria-current"), false);
+  return attrs.includes('class="done"') ? "done" : "upcoming";
+}
+
+test("обзор помечает сделанный шаг и не перепрыгивает пробел", async () => {
+  const trainer = start(tempDirectory());
+  const server = await startWeb(trainer);
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const phrases = ["Создайте проект.", "Сохраните ключ.", "Утвердите досье.", "Откройте сессию."] as const;
+    const expectMarks = async (marks: Array<"done" | "current" | "upcoming">) => {
+      const html = await (await fetch(base)).text();
+      phrases.forEach((phrase, index) => {
+        assert.equal(overviewMark(html, phrase), marks[index], phrase);
+      });
+    };
+
+    await expectMarks(["current", "upcoming", "upcoming", "upcoming"]);
+
+    const saved = trainer.saveCase({ customerName: "Север", title: "Склад", characters: ["Анна"] });
+    assert.ok(saved.ok);
+    await expectMarks(["done", "current", "upcoming", "upcoming"]);
+
+    assert.equal(
+      trainer.saveKey({
+        protocol: "anthropic",
+        baseAddress: "https://api.anthropic.com",
+        modelName: "claude-sonnet",
+        secret: "sk-ant-api03-secret-WXYZ",
+      }).ok,
+      true,
+    );
+    const keyId = trainer.listKeys()[0]?.id;
+    assert.ok(keyId);
+    await expectMarks(["done", "done", "current", "upcoming"]);
+
+    assert.equal(trainer.deleteKey({ keyId }).ok, true);
+    await expectMarks(["done", "current", "upcoming", "upcoming"]);
+
+    assert.equal(
+      trainer.saveKey({
+        protocol: "anthropic",
+        baseAddress: "https://api.anthropic.com",
+        modelName: "claude-sonnet",
+        secret: "sk-ant-api03-secret-WXYZ",
+      }).ok,
+      true,
+    );
+    const restored = trainer.listKeys()[0]?.id;
+    assert.ok(restored);
+    const approved = trainer.approveDossier({
+      caseId: saved.caseRecord.id,
+      material: "Склад принимает паллеты.",
+      serviceLayer: "Маржа подрядчика 12%.",
+      crib: "Спросить про сроки.",
+    });
+    assert.ok(approved.ok);
+    const second = trainer.saveCase({ customerName: "Юг", title: "Касса", characters: ["Борис"] });
+    assert.ok(second.ok);
+    await expectMarks(["done", "done", "done", "current"]);
+
+    assert.equal(
+      trainer.openRoleSession({ role: "аналитик", executorId: "владелец", keyId: restored }).ok,
+      true,
+    );
+    await expectMarks(["done", "done", "done", "done"]);
   } finally {
     await close(server);
   }
@@ -4563,6 +4668,9 @@ test("следующий шаг ведёт ссылкой, а пустая се�
     assert.equal(/<a href="\/sessions"[^>]*aria-current/.test(roles), false);
     assert.equal(roles.includes("<strong>Сессия по роли</strong>"), true);
     assert.equal(roles.includes("Сохранить текст роли «аналитик»"), true);
+    assert.equal((roles.match(/<details/g) ?? []).length, 5);
+    assert.equal((roles.match(/<details open>/g) ?? []).length, 1);
+    assert.match(roles, /<details open>\s*<summary>руководитель проекта<\/summary>/);
 
     const cases = await (await fetch(`${base}/cases`)).text();
     assert.equal(cases.includes("<h2>Новый заказчик</h2>"), false);
