@@ -394,45 +394,17 @@ export function trainerFragments(
     return rows;
   }
 
-  async function vectorsOfFile(file: {
-    name: string;
-    layer: DossierLayerName;
-    text: string;
-    recognized: boolean;
-  }): Promise<IndexedRow[] | undefined> {
-    if (!embeddings || (file.layer !== "material" && file.layer !== "serviceLayer")) {
-      return undefined;
-    }
-    const source = spreadsheetName(file.name) ? textWithoutNumericCells(file.text) : file.text;
-    // Связь таблицы заменяет сырой фрагмент: число ячейки в ход не входит.
-    if (spreadsheetName(file.name) && tableEdges(file.text).length > 0) {
-      return [];
-    }
-    const bodies = splitFragments(source);
-    if (bodies.length === 0) {
-      return undefined;
-    }
-    return embedRows(file.layer, bodies);
-  }
+  type IndexKind = "fragment" | "edge";
 
-  /** Ребро только из файла таблицы. Абзац и pdf дают пустой набор, не обрыв. */
-  async function edgesOfFile(file: {
-    name: string;
-    layer: DossierLayerName;
-    text: string;
-    recognized: boolean;
-  }): Promise<IndexedRow[] | undefined> {
-    if (!embeddings || (file.layer !== "material" && file.layer !== "serviceLayer")) {
-      return undefined;
-    }
+  /** Для таблицы со связью нужны только заголовки. Числа ячеек в поиск не входят. */
+  function indexInput(file: { name: string; text: string }): { kind: IndexKind; bodies: string[] } {
     if (!spreadsheetName(file.name)) {
-      return [];
+      return { kind: "fragment", bodies: splitFragments(file.text) };
     }
-    const bodies = tableEdges(file.text);
-    if (bodies.length === 0) {
-      return [];
-    }
-    return embedRows(file.layer, bodies);
+    const edges = tableEdges(file.text);
+    return edges.length
+      ? { kind: "edge", bodies: edges }
+      : { kind: "fragment", bodies: splitFragments(textWithoutNumericCells(file.text)) };
   }
 
   /** Хеш текста файла. Новый текст, слой или имя файла дают новый набор векторов. */
@@ -440,7 +412,7 @@ export function trainerFragments(
     return createHash("sha256").update(`${file.layer}\n${file.name}\n${file.text}`).digest("hex");
   }
 
-  function readCachedRows(hash: string, modelName: string, kind: "fragment" | "edge"): IndexedRow[] | undefined {
+  function readCachedRows(hash: string, modelName: string, kind: IndexKind): IndexedRow[] | undefined {
     const rows = database
       .prepare(
         "SELECT layer, body, vector FROM fragment_cache WHERE text_hash = ? AND model_name = ? AND kind = ? ORDER BY rowid",
@@ -464,7 +436,7 @@ export function trainerFragments(
   function writeCachedRows(
     hash: string,
     modelName: string,
-    kind: "fragment" | "edge",
+    kind: IndexKind,
     rows: readonly IndexedRow[],
   ): void {
     inTransaction(database, () => {
@@ -483,50 +455,40 @@ export function trainerFragments(
     });
   }
 
-  /**
-   * Векторы файла из кэша или заново.
-   * Расчёт идёт вне транзакции хранилища: короткая запись кэша случается только после него.
-   */
+  /** Векторы файла сохраняются только целиком. Расчёт не держит транзакцию. */
   async function cachedRows(
-    file: { name: string; layer: DossierLayerName; text: string },
-    kind: "fragment" | "edge",
-    compute: () => Promise<IndexedRow[] | undefined>,
+    hash: string,
+    modelName: string,
+    kind: IndexKind,
+    layer: IndexedRow["layer"],
+    bodies: readonly string[],
   ): Promise<IndexedRow[] | undefined> {
-    if (!embeddings || (file.layer !== "material" && file.layer !== "serviceLayer")) {
-      return undefined;
-    }
-    const modelName = embeddingModelName(embeddings);
-    const hash = fileHash(file);
     const cached = readCachedRows(hash, modelName, kind);
-    if (cached) {
+    if (cached?.length === bodies.length && cached.every((row, i) => row.layer === layer && row.body === bodies[i])) {
       return cached;
     }
-    const rows = await compute();
-    if (rows && rows.length > 0) {
+    const rows = await embedRows(layer, bodies);
+    if (rows?.length) {
       writeCachedRows(hash, modelName, kind, rows);
     }
     return rows;
   }
 
-  /**
-   * Считает векторы текстов, с которыми открыта сессия, вне транзакции.
-   * Файл входит в поиск только полным набором. Пустой текст, обрыв, ноль и чужая длина готовыми не считаются.
-   * Шпаргалка проекта в индекс не входит. Повторный ход тот же набор этой модели не пересчитывает.
-   * Другое имя модели строит свой индекс и чужие векторы не подхватывает.
-   * Связь пишется вместе с фрагментами и только из файла таблицы.
-   */
-  function searchIndexReady(sessionId: string, modelName: string): boolean {
-    const fragment = database
-      .prepare("SELECT id FROM session_fragments WHERE session_id = ? AND model_name = ? LIMIT 1")
-      .get(sessionId, modelName);
-    if (fragment) {
-      return true;
+  /** Снимок сессии неизменен. После перезапуска сверяем его с фактически записанными текстами. */
+  const readyModels = new Map<string, string>();
+
+  function indexedTexts(sessionId: string, modelName: string) {
+    const rows = database.prepare(
+      `SELECT 'fragment' AS kind, layer, body FROM session_fragments WHERE session_id = ? AND model_name = ?
+       UNION ALL
+       SELECT 'edge' AS kind, layer, body FROM session_edges WHERE session_id = ? AND model_name = ?`,
+    ).iterate(sessionId, modelName, sessionId, modelName);
+    const texts = { fragment: new Set<string>(), edge: new Set<string>() };
+    for (const row of rows) {
+      const kind = row.kind === "edge" ? "edge" : "fragment";
+      texts[kind].add(`${row.layer}\n${row.body}`);
     }
-    return (
-      database
-        .prepare("SELECT id FROM session_edges WHERE session_id = ? AND model_name = ? LIMIT 1")
-        .get(sessionId, modelName) !== undefined
-    );
+    return texts;
   }
 
   async function buildFragmentIndex(sessionId: string): Promise<void> {
@@ -534,48 +496,55 @@ export function trainerFragments(
       return;
     }
     const modelName = embeddingModelName(embeddings);
-    if (searchIndexReady(sessionId, modelName)) {
+    if (readyModels.get(sessionId) === modelName) {
       return;
     }
-    const rows: { layer: "material" | "serviceLayer"; body: string; vector: readonly number[] }[] = [];
-    const edgeRows: { layer: "material" | "serviceLayer"; body: string; vector: readonly number[] }[] = [];
+    const known = indexedTexts(sessionId, modelName);
+    const pending: Record<IndexKind, IndexedRow[]> = { fragment: [], edge: [] };
+    let complete = true;
     for (const file of loadHeldFiles(sessionId)) {
-      if (file.recognized) {
+      const { layer } = file;
+      if (file.recognized || layer === "crib") {
+        continue;
+      }
+      const { kind, bodies } = indexInput(file);
+      if (bodies.every((body) => known[kind].has(`${layer}\n${body}`))) {
         continue;
       }
       try {
-        const complete = await cachedRows(file, "fragment", () => vectorsOfFile(file));
-        if (complete) {
-          rows.push(...complete);
-        }
-        const edges = await cachedRows(file, "edge", () => edgesOfFile(file));
-        if (edges) {
-          edgeRows.push(...edges);
+        const rows = await cachedRows(fileHash(file), modelName, kind, layer, bodies);
+        if (rows) {
+          pending[kind].push(...rows);
+        } else {
+          complete = false;
         }
       } catch {
-        // Обрыв расчёта оставляет этот файл неготовым. Уже собранные файлы сохраняются.
+        // Следующий поиск повторит расчёт файла. Соседние файлы останутся доступны.
+        complete = false;
       }
     }
-    if (rows.length === 0 && edgeRows.length === 0) {
-      return;
+    if (pending.fragment.length || pending.edge.length) {
+      inTransaction(database, () => {
+        // Пока шёл расчёт, другой экземпляр ядра мог дополнить тот же индекс.
+        const stored = indexedTexts(sessionId, modelName);
+        for (const kind of ["fragment", "edge"] as const) {
+          const table = kind === "fragment" ? "session_fragments" : "session_edges";
+          const insert = database.prepare(
+            `INSERT INTO ${table} (id, session_id, layer, body, vector, model_name) VALUES (?, ?, ?, ?, ?, ?)`,
+          );
+          for (const row of pending[kind]) {
+            const key = `${row.layer}\n${row.body}`;
+            if (!stored[kind].has(key)) {
+              insert.run(randomUUID(), sessionId, row.layer, row.body, JSON.stringify(row.vector), modelName);
+              stored[kind].add(key);
+            }
+          }
+        }
+      });
     }
-    inTransaction(database, () => {
-      if (searchIndexReady(sessionId, modelName)) {
-        return;
-      }
-      const insert = database.prepare(
-        "INSERT INTO session_fragments (id, session_id, layer, body, vector, model_name) VALUES (?, ?, ?, ?, ?, ?)",
-      );
-      for (const row of rows) {
-        insert.run(randomUUID(), sessionId, row.layer, row.body, JSON.stringify(row.vector), modelName);
-      }
-      const insertEdge = database.prepare(
-        "INSERT INTO session_edges (id, session_id, layer, body, vector, model_name) VALUES (?, ?, ?, ?, ?, ?)",
-      );
-      for (const row of edgeRows) {
-        insertEdge.run(randomUUID(), sessionId, row.layer, row.body, JSON.stringify(row.vector), modelName);
-      }
-    });
+    if (complete) {
+      readyModels.set(sessionId, modelName);
+    }
   }
 
   const fragmentBuilds = new Map<string, Promise<void>>();

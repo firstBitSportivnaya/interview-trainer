@@ -564,6 +564,72 @@ test("исключение на середине набора не кладёт 
   assert.equal(prompt.includes(NEIGHBOUR), true);
 });
 
+for (const table of [false, true]) {
+  const scenario = table ? "связь таблицы после двух отказов и перезапуска" : "файл после сбоя второго абзаца";
+  test(`следующий поиск восстанавливает ${scenario} без дублей`, async () => {
+    const directory = tempDirectory();
+    const calls: ModelCall[] = [];
+    const marker = table ? "Приёмка — Габариты" : SECOND_HALF;
+    const attempts = new Map<string, number>();
+    const port: EmbeddingPort = {
+      async embed(text, role) {
+        if (role === "passage") {
+          const count = (attempts.get(text) ?? 0) + 1;
+          attempts.set(text, count);
+          if (text === marker && count === 1) throw new Error("Временный сбой");
+          if (text === marker && table && count === 2) return [];
+        }
+        return axis(0);
+      },
+    };
+    let trainer = openTrainer(directory, recorded(calls), port);
+    opened.push(trainer);
+    const prepared = prepare(trainer);
+    addFile(trainer, prepared.caseId, "ready.txt", "material", NEIGHBOUR);
+    if (table) {
+      addFile(trainer, prepared.caseId, "plan.xlsx", "material", "Приёмка\tГабариты\nСклад\t779");
+    } else {
+      addFile(trainer, prepared.caseId, "retry.txt", "material", `${FIRST_HALF}\n\n${SECOND_HALF}`);
+    }
+    const session = openCustomer(trainer, prepared);
+    assert.ok(session.ok);
+    const id = session.session.id;
+    await take(trainer.openingQuestion(id));
+    if (table) {
+      await take(trainer.reply(id, "Первый ход"));
+      trainer.close();
+      trainer = openTrainer(directory, recorded(calls), port);
+      opened.push(trainer);
+    }
+    const failures = table ? 2 : 1;
+    assert.equal(calls.length, failures);
+    for (const call of calls) {
+      const prompt = call.messages[0].text;
+      assert.ok(prompt.includes(NEIGHBOUR));
+      assert.ok(!prompt.includes(FIRST_HALF) && !prompt.includes(marker));
+    }
+    await take(trainer.reply(id, "Продолжим разговор"));
+    assert.equal(attempts.get(NEIGHBOUR), 1);
+    assert.equal(attempts.get(marker), failures + 1);
+    assert.equal(calls.length, failures + 1);
+    const prompt = calls[failures].messages[0].text;
+    for (const body of table ? [NEIGHBOUR, marker] : [NEIGHBOUR, FIRST_HALF, SECOND_HALF]) {
+      assert.equal(prompt.split(body).length - 1, 1);
+    }
+    assert.equal(prompt.includes("779"), false);
+    assert.equal(trainer.readTranscript(id)?.length, 1 + 2 * failures);
+    const db = new DatabaseSync(join(directory, "store.sqlite"), { readOnly: true });
+    try {
+      const fragments = db.prepare("SELECT count(*) AS n FROM session_fragments WHERE session_id = ?").get(id);
+      const edges = db.prepare("SELECT count(*) AS n FROM session_edges WHERE session_id = ?").get(id);
+      assert.equal(fragments?.n, table ? 1 : 3);
+      assert.equal(edges?.n, table ? 1 : 0);
+    } finally {
+      db.close();
+    }
+  });
+}
+
 test("следующая сессия видит фрагменты только нового текста файла", async () => {
   const calls: ModelCall[] = [];
   const trainer = start(calls);
@@ -1004,6 +1070,7 @@ test("другое имя модели не берёт прежние векто
     async embed(text, role) {
       if (role === "passage") {
         counter.passages += 1;
+        if (counter.passages === 1) return [];
       }
       return base.embed(text, role);
     },
@@ -1013,9 +1080,11 @@ test("другое имя модели не берёт прежние векто
   calls.length = 0;
   await take(second.reply(openedSession.session.id, "Задай вопрос про приёмку."));
 
-  assert.equal(counter.passages > 0, true);
-  const prompt = calls[0]?.messages[0]?.text ?? "";
-  assert.equal(prompt.includes(PALLET), true);
+  assert.equal(counter.passages, 1);
+  assert.equal(calls[0].messages[0].text.includes(PALLET), false);
+  await take(second.reply(openedSession.session.id, "Уточни условия поставки."));
+  assert.equal(counter.passages, 2);
+  assert.equal(calls[1].messages[0].text.includes(PALLET), true);
 });
 
 test("расчёт векторов не держит транзакцию хранилища", async () => {
