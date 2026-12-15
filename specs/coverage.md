@@ -1,6 +1,6 @@
 # Покрытие Spec Kit
 
-15 декабря 2026. Сверка кода, тестов, ADR и глоссария с уже лежащими спецификациями. `.specify/feature.json` указывает на `specs/007-storage-performance`.
+15 декабря 2026. Сверка кода, тестов, ADR и глоссария с уже лежащими спецификациями. `.specify/feature.json` указывает на `specs/008-page-clarity`.
 
 Базовое поведение восстановлено в [001](001-trainer-baseline/spec.md) по срезу `a498fe4`. Поздние правила не вписаны в тот текст заново: они лежат в каталогах 002–007, а 001 только ссылается на них.
 
@@ -15,6 +15,7 @@
 | 005-core-modularity | Общий прогон разбора и запись статуса только в хранилище сессии | T001–T009 отмечены |
 | 006-web-modularity | Прежние страницы и поток при разрезании веба | T001–T008 отмечены |
 | 007-storage-performance | Перечень файлов проекта без полного текста и мест слайдов, схема 10 | T001–T011 отмечены |
+| 008-page-clarity | Сделанные шаги обзора, блок «Дополнительно», один текст роли | T001–T010 |
 
 Конституция `.specify/memory/constitution.md`, версия 1.2.0, повторяет ADR-0024 и ADR-0025. Принципы I–V в этих спецификациях не противоречат друг другу.
 
@@ -22,7 +23,7 @@
 
 | Модуль | Спецификация | Проверки |
 |---|---|---|
-| `src/main.ts`, `src/web.ts`, `src/web-pages.ts` | 001 FR-001, FR-015; 003 FR-004, FR-005; 006; 007 перечень | `test/web.test.ts`, `test/file-list-reads.test.ts`, `test/install-path.test.ts`, `test/delete.test.ts` |
+| `src/main.ts`, `src/web.ts`, `src/web-pages.ts` | 001 FR-001, FR-015; 003 FR-004, FR-005; 006; 007 перечень; 008 шаги и вид страниц | `test/web.test.ts`, `test/file-list-reads.test.ts`, `test/install-path.test.ts`, `test/delete.test.ts` |
 | `src/model.ts`, `src/os-secret.ts` | 001 FR-002 | `test/model.test.ts`, `test/os-secret.test.ts` |
 | `src/project-file.ts`, `src/recognize.ts` | 001 FR-003 | `test/project-file.test.ts`, `test/recognize.test.ts` |
 | `src/trainer-prompts.ts` | 001 FR-004, FR-007, FR-010, FR-011 | `test/trainer.test.ts`, `test/role.test.ts`, `test/sides.test.ts` |

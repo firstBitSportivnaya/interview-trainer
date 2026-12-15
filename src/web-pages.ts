@@ -316,7 +316,7 @@ function page(
   <style>
     :root { --bg: #f5f6fa; --ink: #191c2c; --muted: #4a5164; --line: #e8eaf1; --purple: #6555e8; --purple-dark: #5140d4; --soft: #f1efff; --shadow: 0 6px 25px #28284a08; }
     * { box-sizing: border-box; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
     button, input, select, textarea { font: inherit; }
     button { cursor: pointer; }
     button:focus-visible,
@@ -347,12 +347,12 @@ function page(
     .crumb { margin: 0; color: #4a5164; }
     .crumb strong { color: #565c70; font-weight: 600; }
     .local { margin: 0; color: var(--muted); font-size: 12px; }
-    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #37bd92; margin-right: 7px; }
     main { max-width: 1450px; margin: auto; padding: 36px 44px 60px; }
     .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 24px; }
     h1 { margin: 5px 0 3px; font-size: 29px; letter-spacing: -0.045em; line-height: 1.2; }
     h2 { font-size: 16px; letter-spacing: -0.02em; }
-    main a { color: var(--purple); font-weight: 700; }
+    main a { color: var(--purple); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+    .actions a, a.primary { text-decoration: none; font-weight: 700; }
     .heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 22px; }
     .heading h1 { margin: 5px 0 3px; }
     .eyebrow { margin: 0; color: var(--purple); font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -389,6 +389,8 @@ function page(
     .how-start { display: grid; gap: 0; }
     .how-start li { display: flex; gap: 12px; align-items: center; margin: 0; padding: 12px 0; border: none; border-top: 1px solid var(--line); background: transparent; color: var(--ink); }
     .step-num { color: var(--purple); font-weight: 800; font-variant-numeric: tabular-nums; }
+    details { margin-top: 16px; }
+    summary { cursor: pointer; font-weight: 700; }
     form[aria-label="Слои досье"] { display: flex; flex-wrap: wrap; gap: 6px; }
     form[aria-label="Слои досье"] button { background: transparent; border-color: transparent; color: var(--muted); }
     form[aria-label="Слои досье"] button[aria-pressed="true"] { background: var(--soft); color: var(--purple); }
@@ -415,13 +417,16 @@ function page(
     .layers li { display: grid; gap: 0.15rem; margin: 0; padding: 0.75rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .layers .meta { color: var(--muted); }
     .steps { list-style: none; display: flex; gap: 0.5rem; padding: 0; margin: 0.4rem 0 0.8rem; }
-    .steps li { flex: 1; margin: 0; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 0.45rem; background: #fafaf9; color: #78716c; }
-    .steps li.done { color: #44403c; border-color: #a8a29e; }
+    .steps li { flex: 1; margin: 0; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--muted); }
+    .steps li.done { color: var(--ink); border-color: var(--line); background: #fff; }
     .steps li.current { color: var(--ink); border-color: var(--purple); background: var(--soft); }
-    .steps li.bad { color: #9f1239; border-color: #fda4af; background: #fff1f2; }
+    .steps li.bad { color: #9f1239; border-color: #fecdd3; background: #fff1f2; }
     ol.steps.how-start { display: grid; }
     ol.steps.how-start li { flex: none; display: flex; gap: 12px; align-items: center; border: none; border-top: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--ink); }
-    #draft-count { font-variant-numeric: tabular-nums; color: #44403c; }
+    ol.steps.how-start li.done { color: var(--muted); }
+    ol.steps.how-start li.done .step-num { color: var(--muted); }
+    ol.steps.how-start li.current { color: var(--ink); font-weight: 700; }
+    #draft-count { font-variant-numeric: tabular-nums; color: var(--ink); }
     .error-box { white-space: pre-wrap; margin: 0.8rem 0; padding: 0.8rem 1rem; border: 1px solid #fecdd3; border-radius: 0.45rem; background: #fff1f2; color: #9f1239; }
     code { letter-spacing: 0.04em; }
     section { margin: 1.5rem 0; }
@@ -457,7 +462,7 @@ function page(
     <div class="workspace">
       <header>
         <nav class="crumb" aria-label="Крошка">Тренажёр / <strong>${escapeHtml(crumb)}</strong></nav>
-        <p class="local"><span class="dot" aria-hidden="true"></span>Локальная установка владельца</p>
+        <p class="local">Локальная установка владельца</p>
       </header>
       <main>
         ${body}
@@ -705,13 +710,16 @@ export function renderReviewIndex(trainer: Trainer): string {
 export function renderRoles(trainer: Trainer, error?: string, textError?: string, saved?: string): string {
   const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
   const textForms = PERFORMER_ROLES.map(
-    (role) => `<form method="post" action="/roles">
-      <input type="hidden" name="role" value="${escapeHtml(role)}">
-      <label>${escapeHtml(role)}
-        <textarea name="text">${escapeHtml(trainer.readRoleText(role))}</textarea>
-      </label>
-      <button type="submit">Сохранить текст роли «${escapeHtml(role)}»</button>
-    </form>`,
+    (role, index) => `<details${index === 0 ? " open" : ""}>
+      <summary>${escapeHtml(role)}</summary>
+      <form method="post" action="/roles">
+        <input type="hidden" name="role" value="${escapeHtml(role)}">
+        <label>Текст роли «${escapeHtml(role)}»
+          <textarea name="text">${escapeHtml(trainer.readRoleText(role))}</textarea>
+        </label>
+        <button type="submit">Сохранить текст роли «${escapeHtml(role)}»</button>
+      </form>
+    </details>`,
   ).join("");
   const openForm =
     keys.length === 0
@@ -770,6 +778,26 @@ export function renderRoles(trainer: Trainer, error?: string, textError?: string
 
 /** Постоянные шаги обзора. В ход подготовки и в досье не пишутся. */
 const OVERVIEW_STEPS = ["Создайте проект.", "Сохраните ключ.", "Утвердите досье.", "Откройте сессию."] as const;
+
+/**
+ * Шаги до первой сессии по всей установке.
+ * Текущий — первый несделанный. Сессия закрывает список, текущего тогда нет.
+ */
+function overviewStepList(trainer: Trainer): string {
+  const reached = [
+    trainer.listCases().length > 0,
+    trainer.listKeys().some((key) => !key.secretRemoved),
+    trainer.listCases().some((item) => trainer.readApprovedDossier(item.id) !== undefined),
+    trainer.listSessions().length > 0,
+  ];
+  const current = reached.indexOf(false);
+  return OVERVIEW_STEPS.map((step, index) => {
+    const state = current === -1 || index < current ? "done" : index === current ? "current" : "";
+    const classAttr = state ? ` class="${state}"` : "";
+    const currentAttr = state === "current" ? ` aria-current="step"` : "";
+    return `<li${classAttr}${currentAttr}><span class="step-num">${String(index + 1).padStart(2, "0")}</span> ${step}</li>`;
+  }).join("");
+}
 
 /** Карточка читает проект, досье, голоса заказчика и сессии. Отдельной записи у неё нет. */
 function projectCard(trainer: Trainer, item: CaseRecord): string {
@@ -847,9 +875,7 @@ export function renderOverview(trainer: Trainer): string {
   const cases = trainer.listCases();
   const projects =
     cases.length === 0 ? "<p>Проектов пока нет.</p>" : cases.map((item) => projectCard(trainer, item)).join("");
-  const steps = OVERVIEW_STEPS.map(
-    (step, index) => `<li><span class="step-num">${String(index + 1).padStart(2, "0")}</span> ${step}</li>`,
-  ).join("");
+  const steps = overviewStepList(trainer);
   return page(
     "Обзор",
     `${pageHeading("Обзор", {
@@ -1446,8 +1472,7 @@ function assignmentBlock(trainer: Trainer, item: CaseRecord, error?: string): st
       : `<ul id="assignments">${assignments
           .map((assignment) => `<li>${escapeHtml(assignment.executorId)}</li>`)
           .join("")}</ul>`;
-  return `<section class="card">
-    <h2>Назначение</h2>
+  return `<h2>Назначение</h2>
     <p>Владелец записывает назначение исполнителя на этот проект. Сессию по своему проекту владелец открывает без назначения. Отдельного входа для исполнителя, который не владелец, нет.</p>
     ${notice(error)}
     ${items}
@@ -1457,8 +1482,7 @@ function assignmentBlock(trainer: Trainer, item: CaseRecord, error?: string): st
       </label>
       <button type="submit" name="act" value="assign">Записать назначение</button>
       <button type="submit" name="act" value="revoke">Отозвать назначение</button>
-    </form>
-  </section>`;
+    </form>`;
 }
 
 function draftInventory(files: readonly SourceFileSummary[], paste?: DossierLayers): string {
@@ -1596,15 +1620,7 @@ export function renderCase(
         </section>
       </div>
     </div>
-    <section class="card">
-      <p>${escapeHtml(item.portfolioSent ? "Отметка «портфолио уже отправлено» стоит." : "Отметка «портфолио уже отправлено» снята.")}</p>
-      <form method="post" action="${escapeHtml(casePath(item.id, "/portfolio"))}">
-        <button type="submit" name="sent" value="1">Поставить отметку «портфолио уже отправлено»</button>
-        <button type="submit" name="sent" value="0">Снять отметку «портфолио уже отправлено»</button>
-      </form>
-    </section>
     ${notice(error)}
-    ${assignmentBlock(trainer, item, assignmentError)}
     <section class="card">
       <h2>Черновик</h2>
       <p>В модель уходит вставленный текст и текст файлов того же слоя. Черновик сессия не читает.</p>
@@ -1622,6 +1638,12 @@ export function renderCase(
       ${draftForm}
     </section>
     <section class="card">
+      <h2>Дополнительно</h2>
+      <p>${escapeHtml(item.portfolioSent ? "Отметка «портфолио уже отправлено» стоит." : "Отметка «портфолио уже отправлено» снята.")}</p>
+      <form method="post" action="${escapeHtml(casePath(item.id, "/portfolio"))}">
+        <button type="submit" name="sent" value="${item.portfolioSent ? "0" : "1"}">${item.portfolioSent ? "Снять" : "Поставить"} отметку «портфолио уже отправлено»</button>
+      </form>
+      ${assignmentBlock(trainer, item, assignmentError)}
       <h2>Удаление проекта</h2>
       <p>Проект без сессий удаляется вместе с файлами, всеми версиями досье, назначениями и ходом подготовки. Проект с открытой или завершённой сессией удалить нельзя: стенограммы и разборы остаются.</p>
       ${deleteControl({
