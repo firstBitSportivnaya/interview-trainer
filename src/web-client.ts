@@ -9,6 +9,23 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
     const field = form.querySelector("textarea");
     const openingUrl = ${JSON.stringify(`/sessions/${encodeURIComponent(sessionId)}/opening`)};
     let asking = false;
+    const thinking = document.createElement("div");
+    thinking.setAttribute("role", "status");
+    thinking.textContent = voiceLabel + " думает";
+    thinking.hidden = true;
+    openingBox.before(thinking);
+    let thinkingWait = 0;
+    function holdThinking() {
+      thinkingWait += 1;
+      thinking.hidden = false;
+      let released = false;
+      return function releaseThinking() {
+        if (released) return;
+        released = true;
+        thinkingWait -= 1;
+        thinking.hidden = thinkingWait > 0;
+      };
+    }
     function unansweredShown(list, text) {
       const items = list.children;
       for (let i = items.length - 1; i >= 0; i--) {
@@ -48,6 +65,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
       bubble.append(name, document.createTextNode(" " + text));
       item.append(avatar, bubble);
       list.append(item);
+      return item;
     }
     function consume(buffer, onEvent) {
       const parts = buffer.split("\\n\\n");
@@ -83,6 +101,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
       if (last < text.length) openingBox.append(document.createTextNode(text.slice(last)));
     }
     async function openFirst() {
+      const releaseOpening = holdThinking();
       try {
         const response = await fetch(openingUrl, {
           method: "POST",
@@ -102,9 +121,13 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
           pending += decoder.decode(step.value, { stream: true });
           pending = consume(pending, (name, data) => {
             if (name === "failure") {
+              releaseOpening();
               openingFailed = true;
               showOpeningFailure(data);
-            } else if (name === "message") openingBox.append(document.createTextNode(data));
+            } else if (name === "message") {
+              releaseOpening();
+              openingBox.append(document.createTextNode(data));
+            }
           });
         }
         if (openingFailed) return;
@@ -113,6 +136,8 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
         remember(voiceLabel, spoken, "вопрос");
       } catch {
         if (!openingBox.textContent) showOpeningFailure("Первый вопрос не открылся.");
+      } finally {
+        releaseOpening();
       }
     }
     openFirst();`
@@ -131,14 +156,26 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (asking) return;
+      const typed = field.value;
+      const text = typed.trim();
+      if (!text) return;
       asking = true;
       const body = new URLSearchParams(new FormData(form));
+      const optimistic = remember("Исполнитель", text, "реплика");
+      field.value = "";
+      live.textContent = "";
+      const releaseReply = holdThinking();
+      function restore() {
+        if (optimistic) optimistic.remove();
+        field.value = typed;
+      }
       fetch(form.action, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/event-stream" },
         body,
       }).then(async (response) => {
         if (!response.ok) {
+          restore();
           live.textContent = "Ход не принят: ответ сервера " + response.status + ".";
           return;
         }
@@ -146,6 +183,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
         const decoder = new TextDecoder();
         let pending = "";
         let failed = false;
+        let heard = false;
         while (true) {
           const step = await reader.read();
           if (step.done) break;
@@ -153,18 +191,30 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
           pending = consume(pending, (name, data) => {
             if (name === "failure") {
               failed = true;
+              heard = true;
+              releaseReply();
               live.textContent = data;
-            } else if (name === "message") live.append(document.createTextNode(data));
+            } else if (name === "message") {
+              heard = true;
+              releaseReply();
+              live.append(document.createTextNode(data));
+            }
           });
+        }
+        if (!heard) {
+          restore();
+          live.textContent = "Ход не принят.";
+          return;
         }
         if (!failed) {
           live.textContent = "";
-          field.value = "";
         }
         await refreshTranscript();
       }).catch(() => {
+        restore();
         live.textContent = "Ход не принят: связь с установкой прервалась.";
       }).finally(() => {
+        releaseReply();
         asking = false;
       });
     });

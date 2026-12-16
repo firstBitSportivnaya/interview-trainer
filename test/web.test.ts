@@ -3304,7 +3304,7 @@ test("отказ модели и таймаут видны отдельно от
   const directory = tempDirectory();
   const trainer = openTrainer(directory, {
     async *complete(call) {
-      const line = (call.messages[0]?.text ?? "").split("\n\n").at(-1) ?? "";
+      const line = (call.messages[0]?.text ?? "").split("Реплика исполнителя:\n").at(-1) ?? "";
       calls.push(line);
       if (line === "таймаут") {
         throw new ModelFailure("timeout");
@@ -3777,6 +3777,13 @@ test("скринридер называет оболочку, а диалоги 
     const sessionPage = await (await fetch(`${base}/sessions/${opened.session.id}`)).text();
     assert.match(sessionPage, /<h1>Север — Склад<\/h1>/);
     assert.match(sessionPage, /<form id="ask" method="post" action="\/sessions\/[^"]+\/ask">[\s\S]*<textarea name="line" required>/);
+    assert.match(sessionPage, /<label>Ответ\s*<textarea name="line" required>/);
+    assert.match(sessionPage, /<button type="submit" class="primary">Ответить<\/button>/);
+    assert.equal(sessionPage.includes(">Спросить</button>"), false);
+    assert.match(sessionPage, /thinking\.textContent = voiceLabel \+ " думает"/);
+    assert.match(sessionPage, /thinking\.hidden = thinkingWait > 0/);
+    assert.match(sessionPage, /const optimistic = remember\("Исполнитель", text, "реплика"\);\s*field\.value = "";/);
+    assert.match(sessionPage, /if \(!heard\) \{\s*restore\(\);/);
     assert.match(sessionPage, /<div id="live" aria-live="polite"><\/div>/);
     assert.equal(sessionPage.includes('tabindex="-1"'), false);
   } finally {

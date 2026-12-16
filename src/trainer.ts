@@ -1631,7 +1631,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     /**
      * Зовёт модель ключом, которым открыта сессия.
      * Ответ берётся из слоя, открытого стороне, и пишется в стенограмму.
-     * Исполнитель может спросить, не дожидаясь вопроса персонажа.
+     * Персонаж задаёт следующий вопрос о понимании и предлагаемой реализации.
      * Речь приходит кусками. Ошибка модели в речь не подмешивается.
      * signal обрывает генерацию, когда страница закрыла поток.
      * Вопросы одной сессии идут по очереди, чтобы ход, который ещё идёт, не считался повтором срыва.
@@ -1680,7 +1680,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
           });
         } else {
           const turn = await fragmentsForTurn(current, text);
-          let task = characterTask(current, text, turn);
+          const replyTask = `Задай один следующий вопрос о том, что исполнитель понял и какую реализацию предлагает, учитывая его роль, доступное тебе досье и сказанное ранее. Не отвечай на реплику как на вопрос заказчику.
+
+Реплика исполнителя:
+${text}`;
+          let task = characterTask(current, replyTask, turn);
           if (task.ok && task.customerLine) {
             if (signal?.aborted) {
               return;
@@ -1695,7 +1699,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
             if (signal?.aborted) {
               return;
             }
-            task = characterTask(current, text, turn, prepared);
+            task = characterTask(current, replyTask, turn, prepared);
           }
           if (!task.ok) {
             yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
