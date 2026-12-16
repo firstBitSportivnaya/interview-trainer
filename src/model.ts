@@ -563,7 +563,7 @@ function readHead(socket: Socket): Promise<ProxyHead> {
 }
 
 function responseFrom(socket: Socket, head: ProxyHead): Response {
-  const stream = new ReadableStream<Uint8Array>({
+  let stream = new ReadableStream<Uint8Array>({
     start(controller) {
       if (head.rest.length > 0) controller.enqueue(head.rest);
       socket.on("data", (chunk: Buffer) => controller.enqueue(chunk));
@@ -574,7 +574,67 @@ function responseFrom(socket: Socket, head: ProxyHead): Response {
       socket.destroy();
     },
   });
+  // Туннель отдаёт сырой HTTP. fetch сам куски не снимает: граница куска внутри JSON рвёт разбор.
+  const chunked = head.headers.get("transfer-encoding")?.toLowerCase().includes("chunked") === true;
+  if (chunked) {
+    head.headers.delete("transfer-encoding");
+    head.headers.delete("content-length");
+    stream = decodeChunked(stream);
+  }
   return new Response(stream, { status: head.status, headers: head.headers });
+}
+
+/** Снимает transfer-encoding: chunked. Размер куска в кадр события не попадает. */
+function decodeChunked(source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const reader = source.getReader();
+      let pending = Buffer.alloc(0);
+      const pull = async (): Promise<boolean> => {
+        const next = await reader.read();
+        if (next.done) return false;
+        pending = Buffer.concat([pending, Buffer.from(next.value)]);
+        return true;
+      };
+      const line = async (): Promise<string | undefined> => {
+        for (;;) {
+          const split = pending.indexOf("\r\n");
+          if (split !== -1) {
+            const text = pending.subarray(0, split).toString("latin1");
+            pending = pending.subarray(split + 2);
+            return text;
+          }
+          if (!(await pull())) return undefined;
+        }
+      };
+      const take = async (count: number): Promise<Buffer | undefined> => {
+        while (pending.length < count) {
+          if (!(await pull())) return undefined;
+        }
+        const out = Buffer.from(pending.subarray(0, count));
+        pending = pending.subarray(count);
+        return out;
+      };
+      try {
+        for (;;) {
+          const sizeLine = await line();
+          if (sizeLine === undefined) throw new TypeError("chunk");
+          const size = Number.parseInt(sizeLine.split(";")[0]?.trim() ?? "", 16);
+          if (!Number.isFinite(size) || size < 0) throw new TypeError("chunk");
+          if (size === 0) break;
+          const data = await take(size);
+          const crlf = await take(2);
+          if (!data || crlf?.toString("latin1") !== "\r\n") throw new TypeError("chunk");
+          controller.enqueue(data);
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      } finally {
+        reader.releaseLock();
+      }
+    },
+  });
 }
 
 
