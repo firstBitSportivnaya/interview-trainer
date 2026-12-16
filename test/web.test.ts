@@ -3781,7 +3781,7 @@ test("скринридер называет оболочку, а диалоги 
     assert.match(sessionPage, /<button type="submit" class="primary">Ответить<\/button>/);
     assert.equal(sessionPage.includes(">Спросить</button>"), false);
     assert.match(sessionPage, /thinking\.textContent = voiceLabel \+ " думает"/);
-    assert.match(sessionPage, /thinking\.hidden = thinkingWait > 0/);
+    assert.match(sessionPage, /thinking\.hidden = thinkingWait === 0/);
     assert.match(sessionPage, /const optimistic = remember\("Исполнитель", text, "реплика"\);\s*field\.value = "";/);
     assert.match(sessionPage, /if \(!heard\) \{\s*restore\(\);/);
     assert.match(sessionPage, /<div id="live" aria-live="polite"><\/div>/);

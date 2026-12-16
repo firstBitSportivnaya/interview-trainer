@@ -23,7 +23,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
         if (released) return;
         released = true;
         thinkingWait -= 1;
-        thinking.hidden = thinkingWait > 0;
+        thinking.hidden = thinkingWait === 0;
       };
     }
     function unansweredShown(list, text) {
