@@ -162,7 +162,7 @@ test("персонаж задаёт один вопрос и делает пау
   ]);
 });
 
-test("исполнитель спрашивает, не дожидаясь вопроса персонажа", async () => {
+test("ответ исполнителя записывается до следующего вопроса персонажа", async () => {
   const calls: ModelCall[] = [];
   const trainer = start(recorded(calls));
   const prepared = prepare(trainer);
@@ -572,7 +572,7 @@ test("две открытые тройки одного проекта не см
         secret: call.secret,
         messages: call.messages.map((message) => ({ role: message.role, text: message.text })),
       });
-      const task = call.messages[0]?.text.split("\n\n").at(-1) ?? "";
+      const task = call.messages[0]?.text.split("Реплика исполнителя:\n").at(-1) ?? "";
       yield `ответ: ${task}`;
     },
   });

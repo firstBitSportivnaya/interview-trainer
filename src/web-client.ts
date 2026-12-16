@@ -9,6 +9,23 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
     const field = form.querySelector("textarea");
     const openingUrl = ${JSON.stringify(`/sessions/${encodeURIComponent(sessionId)}/opening`)};
     let asking = false;
+    const thinking = document.createElement("div");
+    thinking.setAttribute("role", "status");
+    thinking.textContent = voiceLabel + " думает";
+    thinking.hidden = true;
+    openingBox.before(thinking);
+    let thinkingWait = 0;
+    function holdThinking() {
+      thinkingWait += 1;
+      thinking.hidden = false;
+      let released = false;
+      return function releaseThinking() {
+        if (released) return;
+        released = true;
+        thinkingWait -= 1;
+        thinking.hidden = thinkingWait === 0;
+      };
+    }
     function unansweredShown(list, text) {
       const items = list.children;
       for (let i = items.length - 1; i >= 0; i--) {
@@ -48,6 +65,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
       bubble.append(name, document.createTextNode(" " + text));
       item.append(avatar, bubble);
       list.append(item);
+      return item;
     }
     function consume(buffer, onEvent) {
       const parts = buffer.split("\\n\\n");
@@ -83,6 +101,7 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
       if (last < text.length) openingBox.append(document.createTextNode(text.slice(last)));
     }
     async function openFirst() {
+      const releaseOpening = holdThinking();
       try {
         const response = await fetch(openingUrl, {
           method: "POST",
@@ -102,9 +121,13 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
           pending += decoder.decode(step.value, { stream: true });
           pending = consume(pending, (name, data) => {
             if (name === "failure") {
+              releaseOpening();
               openingFailed = true;
               showOpeningFailure(data);
-            } else if (name === "message") openingBox.append(document.createTextNode(data));
+            } else if (name === "message") {
+              releaseOpening();
+              openingBox.append(document.createTextNode(data));
+            }
           });
         }
         if (openingFailed) return;
@@ -113,6 +136,8 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
         remember(voiceLabel, spoken, "вопрос");
       } catch {
         if (!openingBox.textContent) showOpeningFailure("Первый вопрос не открылся.");
+      } finally {
+        releaseOpening();
       }
     }
     openFirst();`
@@ -121,24 +146,65 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
     async function refreshTranscript() {
       try {
         const response = await fetch(window.location.pathname, { headers: { accept: "text/html" } });
-        if (!response.ok) return;
+        if (!response.ok) return false;
         const doc = new DOMParser().parseFromString(await response.text(), "text/html");
         const fresh = doc.getElementById("transcript") ?? doc.getElementById("empty-transcript");
         const current = document.getElementById("transcript") ?? document.getElementById("empty-transcript");
-        if (fresh && current) current.replaceWith(document.importNode(fresh, true));
-      } catch {}
+        if (!fresh || !current) return false;
+        current.replaceWith(document.importNode(fresh, true));
+        return true;
+      } catch {
+        return false;
+      }
     }
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (asking) return;
+      const typed = field.value;
+      const text = typed.trim();
+      if (!text) return;
       asking = true;
       const body = new URLSearchParams(new FormData(form));
+      const optimistic = remember("Исполнитель", text, "реплика");
+      field.value = "";
+      live.textContent = "";
+      const releaseReply = holdThinking();
+      function putBack() {
+        if (field.value === "") {
+          field.value = typed;
+          return;
+        }
+        if (field.value === typed || field.value.startsWith(typed + "\\n")) return;
+        field.value = typed + "\\n" + field.value;
+      }
+      function restore() {
+        if (optimistic) optimistic.remove();
+        putBack();
+      }
+      function lineShown() {
+        const list = document.getElementById("transcript");
+        if (!list) return false;
+        const items = list.children;
+        for (let i = items.length - 1; i >= 0; i--) {
+          if (items[i].getAttribute("data-kind") !== "реплика") continue;
+          const bubble = items[i].querySelector(".bubble");
+          if (bubble && bubble.textContent === "Исполнитель " + text) return true;
+        }
+        return false;
+      }
+      async function reconcile() {
+        const refreshed = await refreshTranscript();
+        if (!refreshed) return "unknown";
+        return lineShown() ? "kept" : "absent";
+      }
+      let heard = false;
       fetch(form.action, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/event-stream" },
         body,
       }).then(async (response) => {
         if (!response.ok) {
+          restore();
           live.textContent = "Ход не принят: ответ сервера " + response.status + ".";
           return;
         }
@@ -153,18 +219,50 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
           pending = consume(pending, (name, data) => {
             if (name === "failure") {
               failed = true;
+              heard = true;
+              releaseReply();
               live.textContent = data;
-            } else if (name === "message") live.append(document.createTextNode(data));
+            } else if (name === "message") {
+              heard = true;
+              releaseReply();
+              live.append(document.createTextNode(data));
+            }
           });
+        }
+        if (!heard) {
+          const state = await reconcile();
+          if (state === "kept") return;
+          if (state === "absent") {
+            restore();
+            live.textContent = "Ход не принят.";
+            return;
+          }
+          live.textContent = "Связь с установкой прервалась.";
+          return;
         }
         if (!failed) {
           live.textContent = "";
-          field.value = "";
         }
         await refreshTranscript();
-      }).catch(() => {
-        live.textContent = "Ход не принят: связь с установкой прервалась.";
+      }).catch(async () => {
+        if (heard) {
+          live.textContent = "Связь с установкой прервалась.";
+          await refreshTranscript();
+          return;
+        }
+        const state = await reconcile();
+        if (state === "kept") {
+          live.textContent = "Связь с установкой прервалась. Реплика сохранена.";
+          return;
+        }
+        if (state === "absent") {
+          restore();
+          live.textContent = "Ход не принят: связь с установкой прервалась.";
+          return;
+        }
+        live.textContent = "Связь с установкой прервалась.";
       }).finally(() => {
+        releaseReply();
         asking = false;
       });
     });

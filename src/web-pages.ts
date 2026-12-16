@@ -1338,10 +1338,10 @@ export function renderSession(trainer: Trainer, session: SessionRecord, error?: 
     <div id="live" aria-live="polite"></div>
     <div class="chat-form">
     <form id="ask" method="post" action="/sessions/${encodeURIComponent(session.id)}/ask">
-      <label>Вопрос
+      <label>Ответ
         <textarea name="line" required>${escapeHtml(unansweredLine(lines))}</textarea>
       </label>
-      <button type="submit" class="primary">Спросить</button>
+      <button type="submit" class="primary">Ответить</button>
     </form>
     </div>`
     : "";
