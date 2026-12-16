@@ -146,12 +146,16 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
     async function refreshTranscript() {
       try {
         const response = await fetch(window.location.pathname, { headers: { accept: "text/html" } });
-        if (!response.ok) return;
+        if (!response.ok) return false;
         const doc = new DOMParser().parseFromString(await response.text(), "text/html");
         const fresh = doc.getElementById("transcript") ?? doc.getElementById("empty-transcript");
         const current = document.getElementById("transcript") ?? document.getElementById("empty-transcript");
-        if (fresh && current) current.replaceWith(document.importNode(fresh, true));
-      } catch {}
+        if (!fresh || !current) return false;
+        current.replaceWith(document.importNode(fresh, true));
+        return true;
+      } catch {
+        return false;
+      }
     }
     form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -165,10 +169,35 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
       field.value = "";
       live.textContent = "";
       const releaseReply = holdThinking();
+      function putBack() {
+        if (field.value === "") {
+          field.value = typed;
+          return;
+        }
+        if (field.value === typed || field.value.startsWith(typed + "\\n")) return;
+        field.value = typed + "\\n" + field.value;
+      }
       function restore() {
         if (optimistic) optimistic.remove();
-        field.value = typed;
+        putBack();
       }
+      function lineShown() {
+        const list = document.getElementById("transcript");
+        if (!list) return false;
+        const items = list.children;
+        for (let i = items.length - 1; i >= 0; i--) {
+          if (items[i].getAttribute("data-kind") !== "реплика") continue;
+          const bubble = items[i].querySelector(".bubble");
+          if (bubble && bubble.textContent === "Исполнитель " + text) return true;
+        }
+        return false;
+      }
+      async function reconcile() {
+        const refreshed = await refreshTranscript();
+        if (!refreshed) return "unknown";
+        return lineShown() ? "kept" : "absent";
+      }
+      let heard = false;
       fetch(form.action, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/event-stream" },
@@ -183,7 +212,6 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
         const decoder = new TextDecoder();
         let pending = "";
         let failed = false;
-        let heard = false;
         while (true) {
           const step = await reader.read();
           if (step.done) break;
@@ -202,17 +230,37 @@ export function sessionScript(sessionId: string, needsOpening: boolean, voiceLab
           });
         }
         if (!heard) {
-          restore();
-          live.textContent = "Ход не принят.";
+          const state = await reconcile();
+          if (state === "kept") return;
+          if (state === "absent") {
+            restore();
+            live.textContent = "Ход не принят.";
+            return;
+          }
+          live.textContent = "Связь с установкой прервалась.";
           return;
         }
         if (!failed) {
           live.textContent = "";
         }
         await refreshTranscript();
-      }).catch(() => {
-        restore();
-        live.textContent = "Ход не принят: связь с установкой прервалась.";
+      }).catch(async () => {
+        if (heard) {
+          live.textContent = "Связь с установкой прервалась.";
+          await refreshTranscript();
+          return;
+        }
+        const state = await reconcile();
+        if (state === "kept") {
+          live.textContent = "Связь с установкой прервалась. Реплика сохранена.";
+          return;
+        }
+        if (state === "absent") {
+          restore();
+          live.textContent = "Ход не принят: связь с установкой прервалась.";
+          return;
+        }
+        live.textContent = "Связь с установкой прервалась.";
       }).finally(() => {
         releaseReply();
         asking = false;

@@ -3783,7 +3783,8 @@ test("скринридер называет оболочку, а диалоги 
     assert.match(sessionPage, /thinking\.textContent = voiceLabel \+ " думает"/);
     assert.match(sessionPage, /thinking\.hidden = thinkingWait === 0/);
     assert.match(sessionPage, /const optimistic = remember\("Исполнитель", text, "реплика"\);\s*field\.value = "";/);
-    assert.match(sessionPage, /if \(!heard\) \{\s*restore\(\);/);
+    assert.match(sessionPage, /if \(field\.value === ""\) \{\s*field\.value = typed;/);
+    assert.match(sessionPage, /const state = await reconcile\(\);\s*if \(state === "kept"\) return;/);
     assert.match(sessionPage, /<div id="live" aria-live="polite"><\/div>/);
     assert.equal(sessionPage.includes('tabindex="-1"'), false);
   } finally {
