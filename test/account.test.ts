@@ -665,6 +665,21 @@ test("файл блокировки занимает живой чужой пр�
   stolen.close();
 });
 
+test("пустой файл блокировки не забирается", () => {
+  const directory = tempDirectory();
+  const trainer = startEntrance(directory);
+  trainer.close();
+  writeFileSync(join(directory, "store.sqlite.lock"), "");
+  assert.throws(
+    () => openTrainer(directory, undefined, undefined, { entrance: true }),
+    /уже открыто/,
+  );
+  assert.throws(
+    () => openTrainer(directory, undefined, undefined, { entrance: true }),
+    /уже открыто/,
+  );
+});
+
 test("смена пароля сразу делает прежний неверным, а короткий пароль не записывается", () => {
   const prepared = base();
   const { trainer, admin, leader } = prepared;

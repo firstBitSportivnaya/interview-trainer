@@ -5586,6 +5586,24 @@ test("режим входа принимает только имена Host из
   await assert.rejects(
     startWeb(trainer, 0, {
       server: true,
+      bindAddress: "192.168.1.10",
+      hostNames: ["[::1]"],
+      tls: { certPath: "cert", keyPath: "key" },
+    }),
+    /Host/,
+  );
+  await assert.rejects(
+    startWeb(trainer, 0, {
+      server: true,
+      bindAddress: "192.168.1.10",
+      hostNames: ["localhost:4173"],
+      tls: { certPath: "cert", keyPath: "key" },
+    }),
+    /Host/,
+  );
+  await assert.rejects(
+    startWeb(trainer, 0, {
+      server: true,
       bindAddress: "127.0.0.1",
       hostNames: ["127.0.0.1"],
       tls: { certPath: "только-сертификат" },
@@ -5672,6 +5690,20 @@ test("HTTPS даёт Secure cookie, проверяет схему Origin и пр
       body,
     });
     assert.equal(foreignOrigin.status, 403);
+    const otherPort = await rawRequest({
+      secure: true,
+      port,
+      path: "/login",
+      method: "POST",
+      host: `127.0.0.1:${port}`,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: "https://127.0.0.1:1",
+      },
+      body,
+    });
+    assert.equal(otherPort.status, 403);
+    assert.equal(otherPort.headers["set-cookie"], undefined);
     const foreignHost = await rawRequest({
       secure: true,
       port,

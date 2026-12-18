@@ -1099,14 +1099,9 @@ function lockHeld(lockFile: string): boolean {
 }
 
 function claimLockFile(lockFile: string, body: string): boolean {
+  let fd: number;
   try {
-    const fd = openSync(lockFile, "wx", 0o600);
-    try {
-      writeFileSync(fd, body);
-    } finally {
-      closeSync(fd);
-    }
-    return true;
+    fd = openSync(lockFile, "wx", 0o600);
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
     if (code === "EEXIST") {
@@ -1114,6 +1109,69 @@ function claimLockFile(lockFile: string, body: string): boolean {
     }
     throw error;
   }
+  let written = false;
+  try {
+    writeFileSync(fd, body);
+    written = true;
+  } finally {
+    try {
+      closeSync(fd);
+    } finally {
+      if (!written) {
+        try {
+          unlinkSync(lockFile);
+        } catch {
+          // Пустой файл этой попытки не должен остаться занятым навсегда.
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/** Убирает мёртвую блокировку переименованием, чтобы не стереть файл, который успел создать другой процесс. */
+function releaseDeadLock(lockFile: string): boolean {
+  if (!existsSync(lockFile)) {
+    return true;
+  }
+  let seen = "";
+  try {
+    seen = readFileSync(lockFile, "utf8");
+  } catch {
+    return false;
+  }
+  const pid = lockPid(seen);
+  if (pid === undefined || processAlive(pid)) {
+    return false;
+  }
+  const parked = `${lockFile}.${randomBytes(8).toString("hex")}`;
+  try {
+    renameSync(lockFile, parked);
+  } catch {
+    return false;
+  }
+  let moved = "";
+  try {
+    moved = readFileSync(parked, "utf8");
+  } catch {
+    return false;
+  }
+  if (moved !== seen) {
+    try {
+      if (!existsSync(lockFile)) {
+        renameSync(parked, lockFile);
+      }
+    } catch {
+      // Чужой файл не удаляем.
+    }
+    return false;
+  }
+  try {
+    unlinkSync(parked);
+  } catch {
+    // Имя блокировки уже свободно.
+  }
+  return true;
 }
 
 function releaseOwnedLock(lockFile: string, body: string): void {
@@ -1173,15 +1231,8 @@ function acquireStoreLock(databaseFile: string): () => void {
     throw new Error(`Хранилище уже открыто: ${absolute}`);
   }
   const lockFile = `${absolute}.lock`;
-  if (existsSync(lockFile) && !lockHeld(lockFile)) {
-    try {
-      unlinkSync(lockFile);
-    } catch {
-      // Повторное создание само ответит отказом, если файл остался.
-    }
-  }
   const body = lockBody();
-  if (!claimLockFile(lockFile, body)) {
+  if (!claimLockFile(lockFile, body) && (!releaseDeadLock(lockFile) || !claimLockFile(lockFile, body))) {
     throw new Error(`Хранилище уже открыто: ${absolute}`);
   }
   if (ordinaryLockHeld(absolute)) {

@@ -474,11 +474,12 @@ function allowsEntranceHost(host: string | string[] | undefined, hostNames: read
   return allowedHostName(hostNameOf(host), hostNames);
 }
 
-/** Свой Origin и запрос без Origin проходят. Схема Origin должна совпадать с сокетом. */
+/** Свой Origin и запрос без Origin проходят. Схема и порт Origin должны совпадать с сокетом. */
 function allowsEntranceFormPost(
   origin: string | string[] | undefined,
   hostNames: readonly string[],
   tls: boolean,
+  port: number,
 ): boolean {
   if (origin === undefined) {
     return true;
@@ -493,7 +494,12 @@ function allowsEntranceFormPost(
     return false;
   }
   const expected = tls ? "https:" : "http:";
-  return url.protocol === expected && allowedHostName(hostNameOf(url.hostname), hostNames);
+  const originPort = url.port === "" ? (url.protocol === "https:" ? "443" : "80") : url.port;
+  return (
+    url.protocol === expected &&
+    originPort === String(port) &&
+    allowedHostName(hostNameOf(url.hostname), hostNames)
+  );
 }
 
 function isLoopbackHost(host: string | string[] | undefined): boolean {
@@ -1678,7 +1684,7 @@ async function handle(
   if (!allowsEntranceHost(request.headers.host, config.hostNames)) {
     return refuse(request, response, 403);
   }
-  if (request.method === "POST" && !allowsEntranceFormPost(request.headers.origin, config.hostNames, config.tls)) {
+  if (request.method === "POST" && !allowsEntranceFormPost(request.headers.origin, config.hostNames, config.tls, listenPort)) {
     return refuse(request, response, 403);
   }
   const url = new URL(request.url ?? "/", config.tls ? "https://127.0.0.1" : "http://127.0.0.1");
@@ -1746,8 +1752,14 @@ export function startWeb(trainer: Trainer, port = 0, mode?: InstallationMode): P
 /** Слушает сокет. Отказ до listen — отказ обещания, а не синхронный бросок. */
 function remoteHostNamed(hostNames: readonly string[]): boolean {
   return hostNames.some((item) => {
-    const name = item.trim().toLowerCase();
-    return name.length > 0 && name !== "127.0.0.1" && name !== "localhost" && name !== "::1";
+    const raw = item.trim().toLowerCase();
+    if (!raw) {
+      return false;
+    }
+    const name = hostNameOf(raw);
+    const loopback = (value: string | undefined): boolean =>
+      value === "127.0.0.1" || value === "localhost" || value === "::1";
+    return !loopback(raw) && !loopback(name);
   });
 }
 
