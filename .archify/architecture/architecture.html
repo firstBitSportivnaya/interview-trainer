@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <meta name="generator" content="archify 3.3.2">
+  <meta name="generator" content="archify 3.3.5">
   <meta name="archify-reader-contract" content="declared-wide-v1">
   <title>Тренажёр собеседований — диаграмма</title>
   <script>
@@ -6264,14 +6264,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       </div>
     </div>
 
-    <script id="archify-explanations-data" type="application/json">{"browser":"Владелец открывает страницы на своей машине. Веб слушает только 127.0.0.1 и пароль не спрашивает.","web":"Страницы — адаптер над ядром. Загрузка файла проекта тоже входит сюда.","core":"Ядро хранит проекты и сессии, на ходе ищет фрагмент и зовёт модель ключом этой сессии.","store":"Проекты, досье, сессии и ключи лежат в SQLite на машине владельца. Секрет ключа на диске свёрнут средствами ОС.","fragments":"Веса multilingual-e5-small читаются с диска. Пока файла модели нет, ход идёт без фрагмента и сеть не зовётся. Распознанный текст в индекс не входит.","scan":"Скан PDF и картинка отдают байты локальному распознавателю. Чужой службе файл не уходит.","model":"Реплика уходит по протоколу Anthropic или по протоколу, совместимому с OpenAI. Адрес берётся из ключа.","proxy":"Один HTTP-прокси на установку. Через него идут вызовы всех ключей, пока он записан."}</script>
+    <script id="archify-explanations-data" type="application/json">{"this-computer":"Обычный запуск слушает только 127.0.0.1 и пароль не спрашивает. Сессию ведёт владелец.","other-computer":"Режим входа пускает другой компьютер только по HTTPS. Без знака входа страница закрыта. Первого администратора заводят на этой машине.","web":"Один процесс отдаёт страницы. В режиме входа в ядро уходит вошедшая учётная запись, а не поле формы. Скан и картинка уходят локальному распознавателю.","core":"Ядро хранит проекты и сессии. В режиме входа идентификатор исполнителя берётся из учётки. Первый администратор остаётся исполнителем «владелец». Ход ищет фрагмент и зовёт модель ключом установки.","store":"Проекты, сессии, ключи и, в режиме входа, учётные записи с живыми входами лежат в SQLite. Второй процесс то же хранилище не открывает, пока жива блокировка.","fragments":"Веса multilingual-e5-small читаются с диска. Пока файла модели нет, ход идёт без фрагмента и сеть не зовётся. Шпаргалка и распознанный текст в индекс не входят.","scan":"Скан PDF и картинка отдают байты локальному распознавателю. Чужой службе файл не уходит.","model":"Реплика уходит по протоколу Anthropic или по протоколу, совместимому с OpenAI. Адрес и ключ берутся из записи установки.","proxy":"Один HTTP-прокси на установку. Через него идут вызовы всех ключей, пока он записан. В режиме входа его правит администратор."}</script>
 
-    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"https://github.com/firstBitSportivnaya/interview-trainer","revision":"91da71a48bac2484d230eea29f326fa0658ade87","shortRevision":"91da71a","label":"firstBitSportivnaya/interview-trainer","href":"https://github.com/firstBitSportivnaya/interview-trainer/tree/91da71a48bac2484d230eea29f326fa0658ade87"},"referenceCount":20,"nodes":{"browser":[{"path":"src/web.ts","line":2256,"endLine":2276,"label":"слушает 127.0.0.1","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/web.ts#L2256-L2276"},{"path":"src/main.ts","line":14,"endLine":17,"label":"адрес в консоли","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/main.ts#L14-L17"}],"web":[{"path":"src/web.ts","line":2256,"endLine":2276,"label":"адаптер ядра","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/web.ts#L2256-L2276"},{"path":"src/web.ts","line":1641,"endLine":1646,"label":"файл проекта","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/web.ts#L1641-L1646"},{"path":"src/main.ts","line":14,"endLine":14,"label":"запуск веба","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/main.ts#L14"}],"core":[{"path":"src/trainer.ts","line":2077,"endLine":2083,"label":"открытие ядра","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L2077-L2083"},{"path":"src/trainer.ts","line":2376,"endLine":2386,"label":"вызов по ключу","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L2376-L2386"},{"path":"src/trainer.ts","line":2759,"endLine":2768,"label":"фрагмент хода","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L2759-L2768"}],"store":[{"path":"src/trainer.ts","line":13,"endLine":13,"label":"node:sqlite","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L13"},{"path":"src/trainer.ts","line":2081,"endLine":2083,"label":"файл хранилища","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L2081-L2083"},{"path":"src/trainer.ts","line":2928,"endLine":2931,"label":"секрет свёрнут","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L2928-L2931"}],"fragments":[{"path":"src/embeddings.ts","line":91,"endLine":99,"label":"каталог весов","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/embeddings.ts#L91-L99"},{"path":"src/embeddings.ts","line":118,"endLine":122,"label":"только локальные файлы","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/embeddings.ts#L118-L122"},{"path":"src/trainer.ts","line":2651,"endLine":2654,"label":"скан не индексируется","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L2651-L2654"}],"scan":[{"path":"src/project-file.ts","line":15,"endLine":19,"label":"чтение вне ядра","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/project-file.ts#L15-L19"},{"path":"src/project-file.ts","line":72,"endLine":76,"label":"pdf и картинка","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/project-file.ts#L72-L76"},{"path":"src/recognize.ts","line":54,"endLine":67,"label":"язык с диска","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/recognize.ts#L54-L67"}],"model":[{"path":"src/model.ts","line":91,"endLine":122,"label":"два протокола","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/model.ts#L91-L122"}],"proxy":[{"path":"src/model.ts","line":175,"endLine":182,"label":"ветка прокси","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/model.ts#L175-L182"},{"path":"src/trainer.ts","line":2935,"endLine":2948,"label":"запись прокси","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/91da71a48bac2484d230eea29f326fa0658ade87/src/trainer.ts#L2935-L2948"}]}}</script>
+    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"https://github.com/firstBitSportivnaya/interview-trainer","revision":"393bac8d11cf363ef1b8dec2df6c38236a3867fa","shortRevision":"393bac8","label":"firstBitSportivnaya/interview-trainer","href":"https://github.com/firstBitSportivnaya/interview-trainer/tree/393bac8d11cf363ef1b8dec2df6c38236a3867fa"},"referenceCount":24,"nodes":{"this-computer":[{"path":"src/main.ts","line":53,"endLine":58,"label":"обычный запуск","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/main.ts#L53-L58"},{"path":"src/web.ts","line":1736,"endLine":1740,"label":"без пароля","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/web.ts#L1736-L1740"},{"path":"src/web.ts","line":1759,"endLine":1759,"label":"только 127.0.0.1","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/web.ts#L1759"}],"other-computer":[{"path":"src/main.ts","line":29,"endLine":47,"label":"флаги режима входа","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/main.ts#L29-L47"},{"path":"src/web.ts","line":1769,"endLine":1770,"label":"чужой адрес только HTTPS","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/web.ts#L1769-L1770"},{"path":"src/web.ts","line":1686,"endLine":1712,"label":"логин или отказ","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/web.ts#L1686-L1712"}],"web":[{"path":"src/web.ts","line":1742,"endLine":1743,"label":"запуск веба","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/web.ts#L1742-L1743"},{"path":"src/web.ts","line":1708,"endLine":1733,"label":"субъект в ядро","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/web.ts#L1708-L1733"},{"path":"src/web.ts","line":242,"endLine":262,"label":"файл проекта","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/web.ts#L242-L262"}],"core":[{"path":"src/trainer.ts","line":229,"endLine":237,"label":"режим входа и блокировка","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer.ts#L229-L237"},{"path":"src/trainer.ts","line":1933,"endLine":1938,"label":"субъект сессии","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer.ts#L1933-L1938"},{"path":"src/trainer.ts","line":777,"endLine":799,"label":"первый администратор","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer.ts#L777-L799"}],"store":[{"path":"src/trainer-store.ts","line":1243,"endLine":1255,"label":"файл SQLite","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer-store.ts#L1243-L1255"},{"path":"src/trainer-store.ts","line":95,"endLine":110,"label":"учётки и входы","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer-store.ts#L95-L110"},{"path":"src/trainer-store.ts","line":1164,"endLine":1190,"label":"блокировка процесса","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer-store.ts#L1164-L1190"}],"fragments":[{"path":"src/embeddings.ts","line":95,"endLine":100,"label":"каталог весов","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/embeddings.ts#L95-L100"},{"path":"src/embeddings.ts","line":118,"endLine":122,"label":"только локальные файлы","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/embeddings.ts#L118-L122"},{"path":"src/trainer-fragments.ts","line":507,"endLine":508,"label":"скан и шпаргалка","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer-fragments.ts#L507-L508"}],"scan":[{"path":"src/project-file.ts","line":16,"endLine":20,"label":"чтение вне ядра","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/project-file.ts#L16-L20"},{"path":"src/project-file.ts","line":79,"endLine":83,"label":"pdf и картинка","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/project-file.ts#L79-L83"},{"path":"src/recognize.ts","line":52,"endLine":60,"label":"язык с диска","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/recognize.ts#L52-L60"}],"model":[{"path":"src/model.ts","line":96,"endLine":131,"label":"два протокола","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/model.ts#L96-L131"}],"proxy":[{"path":"src/model.ts","line":242,"endLine":243,"label":"ветка прокси","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/model.ts#L242-L243"},{"path":"src/trainer.ts","line":1048,"endLine":1064,"label":"запись прокси","href":"https://github.com/firstBitSportivnaya/interview-trainer/blob/393bac8d11cf363ef1b8dec2df6c38236a3867fa/src/trainer.ts#L1048-L1064"}]}}</script>
     <script id="archify-i18n-data" type="application/json">{"locale":"ru","messages":{"viewer.kind.frontend":"Фронтенд","viewer.kind.backend":"Бэкенд","viewer.kind.database":"База данных","viewer.kind.cloud":"Облако","viewer.kind.security":"Безопасность","viewer.kind.messagebus":"Шина сообщений","viewer.kind.external":"Внешний","viewer.kind.neutral":"Нейтральный","viewer.kind.node":"Узел","viewer.kind.start":"Начало","viewer.kind.active":"Активно","viewer.kind.waiting":"Ожидание","viewer.kind.decision":"Решение","viewer.kind.success":"Успех","viewer.kind.failure":"Ошибка","viewer.toolbar.actions":"Действия с диаграммой","viewer.diagnosis.button":"Анализ кода","viewer.diagnosis.title":"Диагностика архитектуры","viewer.diagnosis.local":"Встроена в Archify и работает локально","viewer.diagnosis.starMapTitle":"Радиальная звёздная карта","viewer.diagnosis.starMap":"Изучайте зависимости между файлами и функциями на радиальной звёздной карте.","viewer.diagnosis.modelTitle":"Вращаемая 3D-модель","viewer.diagnosis.model":"Вращайте 3D-модель, чтобы увидеть связи между модулями.","viewer.diagnosis.countsTitle":"Проблемы по компонентам","viewer.diagnosis.counts":"Смотрите число проблем в каждом компоненте диаграммы, области с наибольшим числом связей, циклические зависимости и зависимости, которых нет на схеме.","viewer.diagnosis.findingsTitle":"Исходный код и исправления с ИИ","viewer.diagnosis.findings":"Открывайте исходный код для каждой найденной проблемы и поручайте её исправление ИИ.","viewer.diagnosis.ask":"Попросите своего ИИ-помощника:","viewer.diagnosis.prompt":"С помощью Archify создай диаграмму архитектуры этого проекта и запусти диагностику архитектуры.","viewer.diagnosis.copy":"Копировать запрос","viewer.theme.toggle.title":"Переключить тему (T)","viewer.theme.toggle":"Переключить цветовую тему","viewer.theme.dark":"Тёмная","viewer.theme.light":"Светлая","viewer.preset.choose.title":"Выбрать визуальный стиль (S — переключение)","viewer.preset.choose":"Выбрать визуальный стиль","viewer.preset.style":"Стиль","viewer.preset.menu":"Визуальный стиль","viewer.preset.identity":"Визуальная идентичность","viewer.preset.cycles":"переключение","viewer.preset.classic":"Классический","viewer.preset.classic.short":"Классика","viewer.preset.classic.hint":"Стабильный технический стиль по умолчанию","viewer.preset.flow":"Поток сигналов","viewer.preset.flow.short":"Поток","viewer.preset.flow.hint":"Презентация с акцентом на движение","viewer.preset.blueprint":"Чертёж","viewer.preset.blueprint.hint":"Для инженерного обзора","viewer.preset.editorial":"Редакционный","viewer.preset.editorial.hint":"Для публикаций и анонсов","viewer.preset.badge.signalFlow":"ПОТОК СИГНАЛОВ","viewer.preset.badge.blueprint":"ЧЕРТЁЖ / РЕД. 01","viewer.preset.badge.editorial":"РЕДАКЦИЯ / ЗАМЕТКА","viewer.preset.badge.editorialPlate":"ARCHIFY / ЛИСТ 04","viewer.preset.current":"Визуальный стиль: {style}. Выбрать визуальный стиль","viewer.motion.live":"Динамика","viewer.motion.still":"Статика","viewer.motion.pause":"Приостановить анимацию","viewer.motion.resume":"Возобновить анимацию","viewer.motion.reduced":"Анимация приостановлена: включено уменьшение движения","viewer.motion.hidden":"Анимация приостановлена, пока страница скрыта","viewer.motion.yielding":"Приостановить анимацию; сейчас уступает: {owner}","viewer.motion.yielding.title":"Динамический просмотр включён · уступает: {owner}","viewer.owner.route":"Построение маршрута","viewer.owner.lens":"Семантическая линза","viewer.owner.relationship":"Предпросмотр связей","viewer.owner.intent":"Трассировка намерения","viewer.owner.focus":"семантический фокус","viewer.owner.legend":"предпросмотр легенды","viewer.owner.reader":"взаимодействие читателя","viewer.present.enter":"Открыть режим презентации","viewer.present.enter.title":"Режим презентации (F)","viewer.present.exit":"Выйти из режима презентации","viewer.present.exit.title":"Выйти из режима презентации (F или Escape)","viewer.present.present":"Презентация","viewer.present.exit.label":"Выход","viewer.export.button":"Экспорт","viewer.export.button.title":"Экспортировать диаграмму (E)","viewer.export.diagram":"Экспортировать диаграмму","viewer.export.menu":"Экспорт","viewer.export.subtitle":"Портативные, аккуратные файлы","viewer.export.share":"Поделиться","viewer.export.shareCard":"карточки для публикации","viewer.export.routeShareCard":"Карточка маршрута","viewer.export.reachShareCard":"Карточка достижимости","viewer.export.copyDiagram":"Копировать диаграмму","viewer.export.clipboardPng":"PNG в буфер обмена","viewer.export.raster":"Растровые изображения","viewer.export.image":"Изображения","viewer.export.lossless":"Без потерь","viewer.export.compact":"Компактное","viewer.export.modern":"Современное","viewer.export.vectorMotion":"Вектор и анимация","viewer.export.vectorMotion.heading":"Вектор и анимация","viewer.export.editable":"Редактируемый вектор","viewer.export.svg.auto":"SVG · Авто","viewer.export.svg.auto.hint":"Под тему страницы","viewer.export.svg.light":"SVG · Светлая","viewer.export.svg.light.hint":"Всегда светлая","viewer.export.svg.dark":"SVG · Тёмная","viewer.export.svg.dark.hint":"Всегда тёмная","viewer.export.motion6s":"Анимация 6 с","viewer.export.unsupported":"Не поддерживается этим браузером","viewer.export.clipboardUnsupported":"Этот браузер не поддерживает запись изображений в буфер обмена","viewer.export.clipboardUnsupported.short":"Запись изображений в буфер обмена не поддерживается в этом браузере.","viewer.export.motionUnavailable":"Запись анимации недоступна в этом браузере","viewer.export.webmUnavailable":"WebM недоступен в этом браузере","viewer.export.failed":"Ошибка экспорта: {message}","viewer.export.unknownVariant":"Неизвестный вариант карточки: {variant}","viewer.export.routeRequired":"Сначала постройте маршрут, затем экспортируйте карточку маршрута","viewer.export.reachRequired":"Сначала проследите достижимость, затем экспортируйте карточку достижимости","viewer.export.unknown":"неизвестно","viewer.export.routeFailed":"Не удалось экспортировать карточку маршрута: {message}","viewer.export.reachFailed":"Не удалось экспортировать карточку достижимости: {message}","viewer.export.copyFailed":"Не удалось скопировать: {message}","viewer.export.copiedPng":"PNG скопирован в буфер обмена","viewer.export.downloadedRoute":"Карточка маршрута загружена","viewer.export.downloadedReach":"Карточка достижимости загружена","viewer.export.downloadedWebm":"WebM загружен","viewer.export.recording":"Запись 6 секунд анимации…","viewer.export.card.routeSummary.one":"Маршрут: {source} → {target} · {count} переход","viewer.export.card.routeSummary.other":"Маршрут: {source} → {target} · переходов: {count}","viewer.export.card.reachSummary":"Достижимость {direction} от {origin} · {nodes} · {links} · макс. {hops}","viewer.export.card.node.one":"{count} узел","viewer.export.card.node.other":"узлов: {count}","viewer.export.card.link.one":"{count} связь","viewer.export.card.link.other":"связей: {count}","viewer.export.card.hop.one":"{count} переход","viewer.export.card.hop.other":"переходов: {count}","viewer.export.card.routeBadge":"ARCHIFY · МАРШРУТ · {hops}","viewer.export.card.reachBadge":"ARCHIFY · ДОСТИЖИМОСТЬ · {direction}","viewer.export.direction.upstream":"вверх","viewer.export.direction.downstream":"вниз","viewer.export.error.canvasUnavailable":"Canvas недоступен для {label}","viewer.export.error.contextUnavailable":"2D-контекст Canvas недоступен для {label}","viewer.export.error.toBlobUnavailable":"canvas.toBlob недоступен для {label}","viewer.export.error.toBlobNull":"canvas.toBlob не вернул данные для {label}","viewer.export.error.variantsCombined":"Варианты карточки нельзя комбинировать","viewer.export.error.viewerState":"Не удалось убрать временное состояние просмотра при экспорте карточки","viewer.export.error.routeState":"Не удалось безопасно сохранить построенный маршрут при экспорте карточки","viewer.export.error.reachState":"Не удалось безопасно сохранить заданную достижимость при экспорте карточки","viewer.export.error.webmRequirements":"Экспорт анимации в WebM требует анимации трассировки и поддержки MediaRecorder в браузере","viewer.export.error.mediaRecorder":"Сбой MediaRecorder","viewer.export.error.emptyWebm":"MediaRecorder создал пустой WebM","viewer.export.error.webmBackground":"Не удалось загрузить фон SVG для экспорта WebM","viewer.guide.title":"Изучите систему","viewer.focus.selectedNodes":"Выбрано узлов: {count}","viewer.guide.eyebrow":"Справка по диаграмме","viewer.guide.close":"Закрыть справку","viewer.guide.inspecting":"Анализ семантики диаграммы","viewer.guide.actions":"Действия по изучению диаграммы","viewer.guide.find":"Найти любой узел","viewer.guide.find.hint":"Поиск по меткам, ролям, типам и стабильным ID.","viewer.guide.route":"Построить маршрут","viewer.guide.route.aria":"Построить направленный маршрут","viewer.guide.route.hint":"Узнайте, как два семантических узла связаны в заданном направлении.","viewer.guide.map":"Вся система","viewer.guide.map.hint":"Откройте семантический радар с живым видом и стабильными узлами.","viewer.guide.lens":"Сравнить семантические типы","viewer.guide.lens.hint":"Подсчитайте роли, покажите их связи и сравните прямые заданные связи.","viewer.guide.present":"Открыть режим презентации","viewer.guide.present.hint":"Отдайте диаграмме весь экран, не меняя экспорт.","viewer.guide.shortcuts":"Дополнительные горячие клавиши","viewer.guide.shortcut.export":"Экспорт","viewer.guide.shortcut.theme":"Тема","viewer.guide.shortcut.style":"Стиль","viewer.guide.shortcut.reset":"Сброс","viewer.guide.shortcut.zoomIn":"Приблизить","viewer.guide.shortcut.zoomOut":"Отдалить","viewer.guide.shortcut.close":"Закрыть","viewer.guide.credit":"Archify пригодился? Поставьте звезду на GitHub","viewer.guide.star":"Звезда","viewer.feedback.label":"Отзывы и поддержка","viewer.feedback.tagline":"Превращайте всё, что хотите понять, спланировать или показать, в интерактивную схему.","viewer.feedback.trigger":"Отзыв","viewer.feedback.issue":"Открыть issue","viewer.feedback.issueHint":"Сообщить об ошибке или идее","viewer.feedback.email":"Написать письмо","viewer.feedback.copyEmail":"Скопировать email","viewer.feedback.starPrompt":"Если Archify помог","viewer.feedback.star":"Поставить Star","viewer.feedback.starLabel":"Поставить звезду Archify на GitHub","viewer.feedback.starTitle":"Поддержать Archify на GitHub","viewer.feedback.starBody":"Каждая звезда помогает нам развивать и открыто делиться проектом.","viewer.guide.facts":"{nodes} · {relationships}","viewer.guide.fact.node.one":"{count} семантический узел","viewer.guide.fact.node.other":"Семантических узлов: {count}","viewer.guide.fact.relationship.one":"{count} связь","viewer.guide.fact.relationship.other":"Связей: {count}","viewer.guide.open":"Открыть справку","viewer.finder.title":"Найти узел","viewer.finder.close":"Закрыть поиск узлов","viewer.finder.placeholder":"Поиск по меткам или ID","viewer.finder.search":"Поиск узлов диаграммы","viewer.finder.results":"Узлы диаграммы","viewer.finder.empty":"Совпадений нет","viewer.finder.result.focus":"Фокус: {label}","viewer.finder.result.routeStart":"Выбрать {label} началом маршрута","viewer.finder.result.routeTarget":"Выбрать {label} целью маршрута, {links}","viewer.finder.status.empty":"Совпадений нет","viewer.finder.status.count.one":"{count} совпадение","viewer.finder.status.count.other":"Совпадений: {count}","viewer.finder.noun.nodes":"узлов","viewer.finder.link.one":"{count} связь","viewer.finder.link.other":"Связей: {count}","viewer.finder.result.focus.one":"Фокус: {label}, {count} смежная связь","viewer.finder.result.focus.other":"Фокус: {label}, смежных связей: {count}","viewer.finder.status.filtered":"{noun}: {visible} из {available}","viewer.finder.status.all":"Всего {noun}: {available}","viewer.passport.eyebrow":"Семантический паспорт","viewer.passport.metadata":"Метаданные узла","viewer.passport.evidence":"Проверенные источники","viewer.passport.verified":"Проверенный источник","viewer.passport.verificationScope":"Проверено по локальному Git на закреплённой ревизии. Удалённый доступ не проверялся.","viewer.passport.payload":"Полезная нагрузка","viewer.passport.payload.role.request":"Запрос","viewer.passport.payload.role.response":"Ответ","viewer.passport.payload.role.flow":"Поток","viewer.passport.payload.diff":"{added} добавлено · {removed} удалено · {modified} изменено · {unchanged} без изменений","viewer.passport.payload.unchanged":"Полей без изменений: {count}","viewer.passport.payload.sample":"Пример полезной нагрузки (только чтение)","viewer.passport.payload.after":"Полезная нагрузка после этого изменения (только чтение)","viewer.passport.payload.before":"Полезная нагрузка до этого изменения (только чтение)","viewer.passport.payload.field.added":"Добавлено {path}: {after}","viewer.passport.payload.field.removed":"Удалено {path}: {before}","viewer.passport.payload.field.modified":"Изменено {path}: {before} → {after}","viewer.passport.payload.field.unchanged":"{path}: {after}","viewer.passport.reach":"Достижимость","viewer.passport.reach.trace":"Проследить достижимость","viewer.passport.upstream":"Вверх","viewer.passport.downstream":"Вниз","viewer.passport.upstream.trace":"Проследить достижимость вверх по связям","viewer.passport.downstream.trace":"Проследить достижимость вниз по связям","viewer.passport.close":"Закрыть семантический паспорт","viewer.passport.move":"Переместить семантический паспорт. Перетащите, используйте стрелки или нажмите Home для сброса.","viewer.passport.copy":"Скопировать ссылку","viewer.passport.copy.focus":"Скопировать ссылку на узел в фокусе","viewer.passport.relations":"Связи","viewer.passport.relations.show":"Показать связи","viewer.passport.relations.hide":"Скрыть связи","viewer.passport.relations.list":"Связи узла","viewer.passport.copyRelation":"Копировать связь","viewer.passport.copyNode":"Копировать узел","viewer.passport.copyPinned":"Скопировать ссылку на закреплённую связь","viewer.passport.copySource":"Скопировать ссылку на исходный узел","viewer.passport.copy.focused.success":"Ссылка на узел в фокусе скопирована","viewer.passport.copy.pinned.success":"Ссылка на закреплённую связь скопирована","viewer.passport.copy.focused.failed":"Не удалось скопировать ссылку на узел в фокусе","viewer.passport.copy.pinned.failed":"Не удалось скопировать ссылку на закреплённую связь","viewer.passport.relationship.none":"Связей нет","viewer.passport.relationship.count.one":"{count} связь","viewer.passport.relationship.count.other":"Связей: {count}","viewer.passport.relationship.show.one":"Показать {count} связь","viewer.passport.relationship.show.other":"Показать связи ({count})","viewer.passport.relationship.summary":"Исходящих: {out} · входящих: {in}{loops}","viewer.passport.relationship.loops":" · петель: {count}","viewer.passport.relationship.explorer":"Обзор прямых связей","viewer.passport.relationship.help":"Стрелки — перебор связей. Enter или пробел — закрепить, Escape — сбросить.","viewer.passport.relationship.loopsBack":"замыкается","viewer.passport.relationship.connectsTo":"ведёт к","viewer.passport.relationship.connectsFrom":"идёт от","viewer.passport.relationship.pinned":"Закреплённая связь · {from} → {to} · {label}","viewer.passport.relationship.inspect":"Связь {index} из {total}: {from} → {to}, {label}. Enter — подробности.","viewer.passport.relationship.group.out":"Исходящие","viewer.passport.relationship.group.in":"Входящие","viewer.passport.relationship.group.loop":"Петли","viewer.passport.relationship.row":"{group}: {relationship}, {neighbor}","viewer.passport.relationship.direction.out":"ИСХ →","viewer.passport.relationship.direction.in":"← ВХ","viewer.passport.relationship.direction.loop":"ПЕТЛЯ","viewer.passport.sourceCount.one":"{count} проверенная ссылка на источник","viewer.passport.sourceCount.other":"Ссылок на проверенные источники: {count}","viewer.passport.repository.open":"Открыть проверенную ревизию репозитория {revision}","viewer.passport.source.open":"Открыть проверенный источник {path} на ревизии {revision}","viewer.passport.source.openLink":"Открыть ↗","viewer.passport.reach.upstream.one":"Проследить вверх по связям · узлов: {count}","viewer.passport.reach.upstream.other":"Проследить вверх по связям · узлов: {count}","viewer.passport.reach.downstream.one":"Проследить вниз по связям · узлов: {count}","viewer.passport.reach.downstream.other":"Проследить вниз по связям · узлов: {count}","viewer.passport.reach.noUpstream":"Нет узлов выше по связям","viewer.passport.reach.noDownstream":"Нет узлов ниже по связям","viewer.passport.reach.status":"{direction} · узлов: {nodes} · связей: {links} · макс. переходов: {hops}","viewer.route.eyebrow":"Маршрут","viewer.route.start":"Выберите начало пути","viewer.route.start.find":"Найти начало","viewer.route.start.find.aria":"Найти начало маршрута","viewer.route.copy":"Скопировать ссылку","viewer.route.copy.aria":"Скопировать ссылку на маршрут","viewer.route.clear":"Очистить","viewer.route.clear.aria":"Очистить маршрут","viewer.route.traced":"Маршрут","viewer.route.pickTwo":"Выберите два узла на диаграмме","viewer.route.pickOne":"Выберите узел на диаграмме","viewer.route.controls":"Управление проходом по маршруту","viewer.route.previous":"Предыдущая позиция","viewer.route.play":"Запустить проход","viewer.route.pause":"Приостановить проход","viewer.route.replay":"Повторить проход","viewer.route.next":"Следующая позиция","viewer.route.journey":"Проход","viewer.route.pause.label":"Пауза","viewer.route.replay.label":"Повтор","viewer.route.overview":"Обзор","viewer.route.overview.aria":"Показать весь маршрут","viewer.route.instructions":"Сначала выберите начало, затем конец. Маршрут идёт по стрелкам.","viewer.route.destination":"Куда ведёт путь из узла «{label}»?","viewer.route.destination.find":"Найти цель","viewer.route.destination.find.aria":"Найти достижимую цель маршрута","viewer.route.differentDestination":"Выбрать другую цель","viewer.route.distinct":"Выберите два разных узла.","viewer.route.unreachable":"Нельзя достичь узла «{label}»","viewer.route.unreachable.detail":"Узел «{target}» недостижим из узла «{source}» по стрелкам. Выберите подсвеченный узел.","viewer.route.start.instructions":"Теперь выберите конец. Подсветятся только достижимые узлы.","viewer.route.copy.success":"Ссылка на маршрут скопирована","viewer.route.copy.failed":"Не удалось скопировать ссылку на маршрут","viewer.route.position":"Позиция маршрута {index} из {total}: {label}","viewer.route.step":"Шаг {index} из {total} · {phase} · {label}","viewer.route.motionRequired":"Автоматический проход требует режима «Динамика»","viewer.route.trigger.clear":"Очистить маршрут","viewer.route.overview.status":"{nodes} · {hops} · кратчайший маршрут","viewer.route.overview.node.one":"{count} узел","viewer.route.overview.node.other":"Узлов: {count}","viewer.route.overview.hop.one":"{count} переход","viewer.route.overview.hop.other":"Переходов: {count}","viewer.route.phase.playing":"Воспроизведение","viewer.route.phase.complete":"Завершено","viewer.route.phase.inspecting":"Просмотр","viewer.route.destination.count.one":"Доступна {count} достижимая цель. Выберите подсвеченный узел.","viewer.route.destination.count.other":"Достижимых целей: {count}. Выберите подсвеченный узел.","viewer.route.noOutgoing":"Из этого узла не выходит ни одна стрелка. Очистите выбор и выберите другое начало.","viewer.route.result.title":"{source} → {target}","viewer.route.finder.source.title":"Выбрать начало маршрута","viewer.route.finder.source.placeholder":"Поиск источников маршрута","viewer.route.finder.source.empty":"Источников маршрута не найдено","viewer.route.finder.source.results":"Узлы, с которых можно начать маршрут","viewer.route.finder.source.noun":"источников маршрута","viewer.route.finder.source.badge":"начало","viewer.route.finder.target.title":"Цель из {label}","viewer.route.finder.target.placeholder":"Поиск достижимых целей","viewer.route.finder.target.empty":"Достижимых целей не найдено","viewer.route.finder.target.results":"Достижимые цели маршрута","viewer.route.finder.target.noun":"достижимых целей","viewer.route.hop.one":"{count} переход","viewer.route.hop.other":"Переходов: {count}","viewer.lens.eyebrow":"Семантическая линза","viewer.lens.title":"Сравнить роли системы","viewer.lens.close":"Закрыть семантическую линзу","viewer.lens.instruction":"Выберите до двух семантических типов. Один показывает его реальные связи; два сравнивают только прямые заданные связи.","viewer.lens.kinds":"Семантические типы","viewer.lens.choose":"Выберите тип, чтобы увидеть его узлы и смежные связи.","viewer.lens.copy":"Скопировать ссылку на семантическую линзу","viewer.lens.clear":"Сбросить семантическую линзу","viewer.lens.open":"Открыть семантическую линзу","viewer.lens.openActive":"Открыть активную семантическую линзу","viewer.lens.legend":"Семантическая легенда","viewer.lens.legend.inspect.one":"Просмотр: {label}, {count} узел","viewer.lens.legend.inspect.other":"Просмотр: {label}, узлов: {count}","viewer.lens.kind.count.one":"{label} · {count} узел","viewer.lens.kind.count.other":"{label} · узлов: {count}","viewer.lens.compare.one":"{first} → {second}: {forward} · {second} → {first}: {reverse} · прямых связей: {count}","viewer.lens.compare.other":"{first} → {second}: {forward} · {second} → {first}: {reverse} · прямых связей: {count}","viewer.lens.single":"{nodes} · {relationships} · связанные узлы остаются видимыми","viewer.lens.node.one":"{label} · {count} узел","viewer.lens.node.other":"{label} · узлов: {count}","viewer.lens.relationship.one":"{count} смежная связь","viewer.lens.relationship.other":"смежных связей: {count}","viewer.radar.title":"Семантический радар","viewer.radar.building":"Построение обзора","viewer.radar.openFull":"Открыть полный семантический радар","viewer.radar.open":"Открыть радар","viewer.radar.close":"Закрыть семантический радар","viewer.radar.surface":"Обзор диаграммы. Щёлкните узел, чтобы сфокусироваться, или панорамируйте стрелками.","viewer.radar.click":"Щёлкнуть узел","viewer.radar.drag":"Перетащите для панорамирования","viewer.radar.space":"Семантическому радару нужно больше места на карте.","viewer.radar.nodes":"Узлы семантического радара","viewer.radar.focus":"Фокус: {label} (семантический радар)","viewer.radar.status":"Узлов: {count} · {viewport}","viewer.radar.fullMap":"Узлов: {count} · вся карта","viewer.radar.compacted":"Радар свёрнут, чтобы не перекрывать семантический паспорт и элементы управления картой.","viewer.radar.cancelWaiting":"Отменить ожидание радаром места на карте","viewer.radar.needsSpace":"Радару нужно больше видимого места на карте","viewer.radar.viewport.full":"вся карта","viewer.radar.viewport.width":"ширина {percent}%","viewer.radar.viewport.scale":"масштаб {percent}%","viewer.nav.controls":"Управление видом диаграммы","viewer.nav.route":"Построить направленный маршрут","viewer.nav.route.title":"Построить маршрут (R)","viewer.nav.route.short":"МАРШРУТ","viewer.nav.radar":"Открыть семантический радар","viewer.nav.radar.title":"Семантический радар (M)","viewer.nav.radar.short":"КАРТА","viewer.nav.lens":"Открыть семантическую линзу","viewer.nav.lens.title":"Семантическая линза (L)","viewer.nav.lens.short":"ЛИНЗА","viewer.nav.find":"Найти узел","viewer.nav.find.title":"Найти узел (/)","viewer.outline.title":"Указатель узлов","viewer.rail.show":"Заметки и указатель","viewer.rail.controls":"Боковая панель","viewer.rail.collapse":"Свернуть боковую панель","viewer.rail.bottom":"Переместить панель под диаграмму","viewer.rail.right":"Переместить панель рядом с диаграммой","viewer.nav.guide":"Открыть справку","viewer.nav.guide.title":"Справка по диаграмме (?)","viewer.nav.zoomOut":"Отдалить","viewer.nav.zoomOut.title":"Отдалить (-)","viewer.nav.reset":"Сбросить вид диаграммы","viewer.nav.reset.title":"Сбросить вид (0)","viewer.nav.read":"ЧТЕНИЕ","viewer.nav.zoomIn":"Приблизить","viewer.nav.zoomIn.title":"Приблизить (+)","viewer.nav.camera":"{hint}. Сбросить вид диаграммы","viewer.nav.camera.title":"{semantic}{hint} · сбросить вид (0)","viewer.nav.camera.semantic":"Семантическая камера активна · ","viewer.nav.level.map":"КАРТА","viewer.nav.level.read":"ЧТЕНИЕ","viewer.nav.level.full":"ДЕТАЛИ","viewer.nav.level.auto":"АВТО","viewer.nav.detail.map":"Приблизьте, чтобы увидеть подписи связей и контекст узлов","viewer.nav.detail.read":"Приблизьте ещё, чтобы увидеть теги и аннотации","viewer.nav.detail.full":"Полная детализация диаграммы","viewer.intent.summary":"{label}. Исходящих: {out}, входящих: {in}{loops}. Всего связей: {total}. Enter — подробности.","viewer.intent.loops":", петель: {count}","viewer.common.copied":"Скопировано","viewer.common.copyFailed":"Не удалось скопировать","viewer.common.copyLink":"Скопировать ссылку","viewer.common.clear":"Очистить","viewer.common.close":"Закрыть","viewer.passport.explain":"Объяснить","viewer.passport.explain.show":"Показать объяснение узла","viewer.passport.explanation":"Объяснение","viewer.passport.explanation.back":"Объяснение: {label}. Активируйте, чтобы вернуться в паспорт","viewer.passport.explanation.backLink":"Назад в паспорт","viewer.passport.drilldowns":"Дочерние диаграммы","viewer.passport.drilldowns.list":"Открыть дочернюю диаграмму","viewer.passport.drilldowns.hint":"Ctrl+щелчок или двойной щелчок открывает первую запись","viewer.passport.drilldowns.open":"Открыть {label}","viewer.passport.back":"Назад к родителю","viewer.passport.back.aria":"Вернуться к родительской диаграмме","viewer.nav.back":"Назад","viewer.nav.back.title":"Вернуться к родительской диаграмме"}}</script>
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / ЛИСТ 04">
-      <svg viewBox="0 0 925 738" role="img" lang="ru" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
+      <svg viewBox="0 0 985 796" role="img" lang="ru" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
         <title id="archify-diagram-title">Тренажёр собеседований</title>
         <desc id="archify-diagram-description">Диаграмма архитектуры, созданная в Archify.</desc>
         <!-- Definitions -->
@@ -6318,200 +6318,219 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Boundaries (behind everything) -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Машина владельца" x="44" y="48" width="376" height="622" rx="12" class="c-region" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Один процесс" x="48" y="176" width="897" height="266" rx="12" class="c-region" stroke-width="1"/>
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
-          <path data-graph-role="automatic-crossover-underlay" d="M 322 138 L 322 206" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="browser" data-edge-to="web" data-edge-label="страницы" data-edge-key="0" data-edge-id="browser-web" data-composition-points="322,138;322,206" data-composition-crossover="halo" data-composition-independent="true" d="M 322 138 L 322 206" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 320 92 L 190 92 Q 182 92 182 100 L 182 362" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="this-computer" data-edge-to="web" data-edge-label="обычный запуск" data-edge-key="0" data-edge-id="here-web" data-composition-points="320,92;182,92;182,362" data-composition-crossover="halo" data-composition-independent="true" d="M 320 92 L 190 92 Q 182 92 182 100 L 182 362" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:1">
-          <path data-graph-role="automatic-crossover-underlay" d="M 390 236 L 400 236 Q 408 236 408 244 L 408 477 Q 408 485 400 485 L 390 485" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="web" data-edge-to="core" data-edge-label="ход" data-edge-key="1" data-edge-id="web-core" data-composition-points="390,236;408,236;408,485;390,485" data-composition-crossover="halo" data-composition-independent="true" d="M 390 236 L 400 236 Q 408 236 408 244 L 408 477 Q 408 485 400 485 L 390 485" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 138 470 L 138 422" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="other-computer" data-edge-to="web" data-edge-label="HTTPS и вход" data-edge-key="1" data-edge-id="there-web" data-composition-points="138,470;138,422" data-composition-crossover="halo" data-composition-independent="true" d="M 138 470 L 138 422" class="a-security" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
-          <path data-graph-role="automatic-crossover-underlay" d="M 329 266 L 329 334" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="web" data-edge-to="scan" data-edge-label="скан или картинка" data-edge-key="2" data-edge-id="web-scan" data-composition-points="329,266;329,334" data-composition-crossover="halo" data-composition-independent="true" d="M 329 266 L 329 334" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 160 422 L 160 426 Q 160 430 164 430 L 566.6 430 Q 570.6 430 570.6 426 L 570.6 422" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="web" data-edge-to="core" data-edge-label="ход и субъект" data-edge-key="2" data-edge-id="web-core" data-composition-points="160,422;160,430;570.6,430;570.6,422" data-composition-crossover="halo" data-composition-independent="true" d="M 160 422 L 160 426 Q 160 430 164 430 L 566.6 430 Q 570.6 430 570.6 426 L 570.6 422" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:3">
-          <path data-graph-role="automatic-crossover-underlay" d="M 315 394 L 315 462" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="scan" data-edge-to="core" data-edge-label="надпись" data-edge-key="3" data-edge-id="scan-core" data-composition-points="315,394;315,462" data-composition-crossover="halo" data-composition-independent="true" d="M 315 394 L 315 462" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 198 403 L 317.6 403" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="web" data-edge-to="scan" data-edge-label="скан или картинка" data-edge-key="3" data-edge-id="web-scan" data-composition-points="198,403;317.6,403" data-composition-crossover="halo" data-composition-independent="true" d="M 198 403 L 317.6 403" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:4">
-          <path data-graph-role="automatic-crossover-underlay" d="M 254 492 L 146 492 Q 138 492 138 500 L 138 590" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="core" data-edge-to="store" data-edge-label="читает и пишет" data-edge-key="4" data-edge-id="core-store" data-composition-points="254,492;138,492;138,590" data-composition-crossover="halo" data-composition-independent="true" d="M 254 492 L 146 492 Q 138 492 138 500 L 138 590" class="a-default" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 451.6 381 L 543.6 381" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="scan" data-edge-to="core" data-edge-label="надпись" data-edge-key="4" data-edge-id="scan-core" data-composition-points="451.6,381;543.6,381" data-composition-crossover="halo" data-composition-independent="true" d="M 451.6 381 L 543.6 381" class="a-default" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:5">
-          <path data-graph-role="automatic-crossover-underlay" d="M 318 522 L 318 590" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="core" data-edge-to="fragments" data-edge-label="если веса на месте" data-edge-key="5" data-edge-id="core-fragments" data-composition-points="318,522;318,590" data-composition-crossover="halo" data-composition-independent="true" d="M 318 522 L 318 590" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 603.6 362 L 603.6 244 Q 603.6 236 611.6 236 L 791.5 236" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="store" data-edge-label="читает и пишет" data-edge-key="5" data-edge-id="core-store" data-composition-points="603.6,362;603.6,236;791.5,236" data-composition-crossover="halo" data-composition-independent="true" d="M 603.6 362 L 603.6 244 Q 603.6 236 611.6 236 L 791.5 236" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:6">
-          <path data-graph-role="automatic-crossover-underlay" d="M 336 522 L 336 538 Q 336 546 344 546 L 812.2 546 Q 820.2 546 820.2 538 L 820.2 522" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="core" data-edge-to="model" data-edge-label="без прокси" data-edge-key="6" data-edge-id="core-model" data-composition-points="336,522;336,546;820.2,546;820.2,522" data-composition-crossover="halo" data-composition-independent="true" d="M 336 522 L 336 538 Q 336 546 344 546 L 812.2 546 Q 820.2 546 820.2 538 L 820.2 522" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 663.6 403 L 788 403" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="fragments" data-edge-label="если веса на месте" data-edge-key="6" data-edge-id="core-fragments" data-composition-points="663.6,403;788,403" data-composition-crossover="halo" data-composition-independent="true" d="M 663.6 403 L 788 403" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
-          <path data-graph-role="automatic-crossover-underlay" d="M 390 503 L 544.2 503" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="core" data-edge-to="proxy" data-edge-label="если прокси записан" data-edge-key="7" data-edge-id="core-proxy" data-composition-points="390,503;544.2,503" data-composition-crossover="halo" data-composition-independent="true" d="M 390 503 L 544.2 503" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 614.6 422 L 614.6 690 Q 614.6 698 606.6 698 L 556.5 698" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="model" data-edge-label="без прокси" data-edge-key="7" data-edge-id="core-model" data-composition-points="614.6,422;614.6,698;556.5,698" data-composition-crossover="halo" data-composition-independent="true" d="M 614.6 422 L 614.6 690 Q 614.6 698 606.6 698 L 556.5 698" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:8">
-          <path data-graph-role="automatic-crossover-underlay" d="M 672.2 499 L 756.2 499" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="proxy" data-edge-to="model" data-edge-label="к модели" data-edge-key="8" data-edge-id="proxy-model" data-composition-points="672.2,499;756.2,499" data-composition-crossover="halo" data-composition-independent="true" d="M 672.2 499 L 756.2 499" class="a-default" data-animate="edge" style="--step:8" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 592.6 422 L 592.6 562 Q 592.6 570 584.6 570 L 556.5 570" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="proxy" data-edge-label="если прокси записан" data-edge-key="8" data-edge-id="core-proxy" data-composition-points="592.6,422;592.6,570;556.5,570" data-composition-crossover="halo" data-composition-independent="true" d="M 592.6 422 L 592.6 562 Q 592.6 570 584.6 570 L 556.5 570" class="a-default" data-animate="edge" style="--step:8" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:9">
+          <path data-graph-role="automatic-crossover-underlay" d="M 485.5 600 L 485.5 668" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="proxy" data-edge-to="model" data-edge-label="к модели" data-edge-key="9" data-edge-id="proxy-model" data-composition-points="485.5,600;485.5,668" data-composition-crossover="halo" data-composition-independent="true" d="M 485.5 600 L 485.5 668" class="a-default" data-animate="edge" style="--step:9" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
 
         <!-- Components -->
-        <g id="node-browser" data-node-id="browser" data-node-label="Браузер" tabindex="0" role="button" aria-label="Фокус: Браузер, владелец, 127.0.0.1, Машина владельца" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="владелец, 127.0.0.1" data-node-context="Машина владельца">
-          <title>Браузер · владелец, 127.0.0.1 · Машина владельца</title>
-          <rect x="254" y="78" width="136" height="60" rx="8" class="c-mask"/>
-          <rect x="254" y="78" width="136" height="60" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-frontend" transform="translate(260 84) scale(0.6875)">
+        <g id="node-this-computer" data-node-id="this-computer" data-node-label="Этот компьютер" tabindex="0" role="button" aria-label="Фокус: Этот компьютер, 127.0.0.1, без пароля, Компонент архитектуры" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="127.0.0.1, без пароля" data-node-context="Компонент архитектуры">
+          <title>Этот компьютер · 127.0.0.1, без пароля · Компонент архитектуры</title>
+          <rect x="320" y="48" width="141" height="60" rx="8" class="c-mask"/>
+          <rect x="320" y="48" width="141" height="60" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-frontend" transform="translate(326 54) scale(0.6875)">
             <circle cx="8" cy="4.5" r="2.5"/><path d="M3 14v-2a5 5 0 0 1 10 0v2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="322" y="106" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Браузер</text>
-        <text data-detail="context" x="322" y="122" class="t-muted" font-size="9" text-anchor="middle">владелец, 127.0.0.1</text>
+          <text data-node-label="" data-detail-anchor="" x="390.5" y="76" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Этот компьютер</text>
+        <text data-detail="context" x="390.5" y="92" class="t-muted" font-size="9" text-anchor="middle">127.0.0.1, без пароля</text>
         </g>
 
-        <g id="node-web" data-node-id="web" data-node-label="Веб" tabindex="0" role="button" aria-label="Фокус: Веб, страницы, Машина владельца" aria-pressed="false" data-node-kind="backend" data-node-sublabel="страницы" data-node-context="Машина владельца">
-          <title>Веб · страницы · Машина владельца</title>
-          <rect x="254" y="206" width="136" height="60" rx="8" class="c-mask"/>
-          <rect x="254" y="206" width="136" height="60" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(260 212) scale(0.6875)">
+        <g id="node-other-computer" data-node-id="other-computer" data-node-label="Другой компьютер" tabindex="0" role="button" aria-label="Фокус: Другой компьютер, режим входа, HTTPS, Компонент архитектуры" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="режим входа, HTTPS" data-node-context="Компонент архитектуры">
+          <title>Другой компьютер · режим входа, HTTPS · Компонент архитектуры</title>
+          <rect x="61" y="470" width="154" height="60" rx="8" class="c-mask"/>
+          <rect x="61" y="470" width="154" height="60" rx="8" class="c-frontend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="person" class="semantic-sigil s-frontend" transform="translate(67 476) scale(0.6875)">
+            <circle cx="8" cy="4.5" r="2.5"/><path d="M3 14v-2a5 5 0 0 1 10 0v2"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="138" y="498" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Другой компьютер</text>
+        <text data-detail="context" x="138" y="514" class="t-muted" font-size="9" text-anchor="middle">режим входа, HTTPS</text>
+        </g>
+
+        <g id="node-web" data-node-id="web" data-node-label="Веб" tabindex="0" role="button" aria-label="Фокус: Веб, один процесс, Один процесс" aria-pressed="false" data-node-kind="backend" data-node-sublabel="один процесс" data-node-context="Один процесс">
+          <title>Веб · один процесс · Один процесс</title>
+          <rect x="78" y="362" width="120" height="60" rx="8" class="c-mask"/>
+          <rect x="78" y="362" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(84 368) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="322" y="234" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Веб</text>
-        <text data-detail="context" x="322" y="250" class="t-muted" font-size="9" text-anchor="middle">страницы</text>
+          <text data-node-label="" data-detail-anchor="" x="138" y="390" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Веб</text>
+        <text data-detail="context" x="138" y="406" class="t-muted" font-size="9" text-anchor="middle">один процесс</text>
         </g>
 
-        <g id="node-core" data-node-id="core" data-node-label="Ядро" tabindex="0" role="button" aria-label="Фокус: Ядро, сессия и досье, Машина владельца" aria-pressed="false" data-node-kind="backend" data-node-sublabel="сессия и досье" data-node-context="Машина владельца">
-          <title>Ядро · сессия и досье · Машина владельца</title>
-          <rect x="254" y="462" width="136" height="60" rx="8" class="c-mask"/>
-          <rect x="254" y="462" width="136" height="60" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(260 468) scale(0.6875)">
+        <g id="node-core" data-node-id="core" data-node-label="Ядро" tabindex="0" role="button" aria-label="Фокус: Ядро, сессия и досье, Один процесс" aria-pressed="false" data-node-kind="backend" data-node-sublabel="сессия и досье" data-node-context="Один процесс">
+          <title>Ядро · сессия и досье · Один процесс</title>
+          <rect x="543.6" y="362" width="120" height="60" rx="8" class="c-mask"/>
+          <rect x="543.6" y="362" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(549.6 368) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="322" y="490" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Ядро</text>
-        <text data-detail="context" x="322" y="506" class="t-muted" font-size="9" text-anchor="middle">сессия и досье</text>
+          <text data-node-label="" data-detail-anchor="" x="603.6" y="390" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Ядро</text>
+        <text data-detail="context" x="603.6" y="406" class="t-muted" font-size="9" text-anchor="middle">сессия и досье</text>
         </g>
 
-        <g id="node-store" data-node-id="store" data-node-label="Хранилище" tabindex="0" role="button" aria-label="Фокус: Хранилище, SQLite, Машина владельца" aria-pressed="false" data-node-kind="database" data-node-sublabel="SQLite" data-node-context="Машина владельца">
-          <title>Хранилище · SQLite · Машина владельца</title>
-          <rect x="74" y="590" width="128" height="60" rx="8" class="c-mask"/>
-          <rect x="74" y="590" width="128" height="60" rx="8" class="c-database" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(80 596) scale(0.6875)">
+        <g id="node-store" data-node-id="store" data-node-label="Хранилище" tabindex="0" role="button" aria-label="Фокус: Хранилище, SQLite на установке, Один процесс" aria-pressed="false" data-node-kind="database" data-node-sublabel="SQLite на установке" data-node-context="Один процесс">
+          <title>Хранилище · SQLite на установке · Один процесс</title>
+          <rect x="791.5" y="206" width="120" height="60" rx="8" class="c-mask"/>
+          <rect x="791.5" y="206" width="120" height="60" rx="8" class="c-database" data-animate="node" style="--step:6" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(797.5 212) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="138" y="618" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Хранилище</text>
-        <text data-detail="context" x="138" y="634" class="t-muted" font-size="10.5" text-anchor="middle">SQLite</text>
+          <text data-node-label="" data-detail-anchor="" x="851.5" y="234" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Хранилище</text>
+        <text data-detail="context" x="851.5" y="250" class="t-muted" font-size="9" text-anchor="middle">SQLite на установке</text>
         </g>
 
-        <g id="node-fragments" data-node-id="fragments" data-node-label="Фрагменты" tabindex="0" role="button" aria-label="Фокус: Фрагменты, e5-small, локально, Машина владельца" aria-pressed="false" data-node-kind="backend" data-node-sublabel="e5-small, локально" data-node-context="Машина владельца">
-          <title>Фрагменты · e5-small, локально · Машина владельца</title>
-          <rect x="254" y="590" width="136" height="60" rx="8" class="c-mask"/>
-          <rect x="254" y="590" width="136" height="60" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(260 596) scale(0.6875)">
+        <g id="node-fragments" data-node-id="fragments" data-node-label="Фрагменты" tabindex="0" role="button" aria-label="Фокус: Фрагменты, e5-small, на установке, Один процесс" aria-pressed="false" data-node-kind="backend" data-node-sublabel="e5-small, на установке" data-node-context="Один процесс">
+          <title>Фрагменты · e5-small, на установке · Один процесс</title>
+          <rect x="788" y="362" width="127" height="60" rx="8" class="c-mask"/>
+          <rect x="788" y="362" width="127" height="60" rx="8" class="c-backend" data-animate="node" style="--step:7" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(794 368) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="322" y="618" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Фрагменты</text>
-        <text data-detail="context" x="322" y="634" class="t-muted" font-size="9" text-anchor="middle">e5-small, локально</text>
+          <text data-node-label="" data-detail-anchor="" x="851.5" y="390" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Фрагменты</text>
+        <text data-detail="context" x="851.5" y="406" class="t-muted" font-size="9" text-anchor="middle">e5-small, на установке</text>
         </g>
 
-        <g id="node-scan" data-node-id="scan" data-node-label="Распознавание" tabindex="0" role="button" aria-label="Фокус: Распознавание, tesseract, rus, Машина владельца" aria-pressed="false" data-node-kind="backend" data-node-sublabel="tesseract, rus" data-node-context="Машина владельца">
-          <title>Распознавание · tesseract, rus · Машина владельца</title>
-          <rect x="254" y="334" width="136" height="60" rx="8" class="c-mask"/>
-          <rect x="254" y="334" width="136" height="60" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(260 340) scale(0.6875)">
+        <g id="node-scan" data-node-id="scan" data-node-label="Распознавание" tabindex="0" role="button" aria-label="Фокус: Распознавание, tesseract, на установке, Один процесс" aria-pressed="false" data-node-kind="backend" data-node-sublabel="tesseract, на установке" data-node-context="Один процесс">
+          <title>Распознавание · tesseract, на установке · Один процесс</title>
+          <rect x="317.6" y="362" width="134" height="60" rx="8" class="c-mask"/>
+          <rect x="317.6" y="362" width="134" height="60" rx="8" class="c-backend" data-animate="node" style="--step:4" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(323.6 368) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="322" y="362" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Распознавание</text>
-        <text data-detail="context" x="322" y="378" class="t-muted" font-size="10.5" text-anchor="middle">tesseract, rus</text>
+          <text data-node-label="" data-detail-anchor="" x="384.6" y="390" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Распознавание</text>
+        <text data-detail="context" x="384.6" y="406" class="t-muted" font-size="9" text-anchor="middle">tesseract, на установке</text>
         </g>
 
-        <g id="node-model" data-node-id="model" data-node-label="Модель" tabindex="0" role="button" aria-label="Фокус: Модель, ключ сессии, Компонент архитектуры" aria-pressed="false" data-node-kind="external" data-node-sublabel="ключ сессии" data-node-context="Компонент архитектуры">
-          <title>Модель · ключ сессии · Компонент архитектуры</title>
-          <rect x="756.2" y="462" width="128" height="60" rx="8" class="c-mask"/>
-          <rect x="756.2" y="462" width="128" height="60" rx="8" class="c-external" data-animate="node" style="--step:7" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(762.2 468) scale(0.6875)">
+        <g id="node-model" data-node-id="model" data-node-label="Модель" tabindex="0" role="button" aria-label="Фокус: Модель, ключ установки, Компонент архитектуры" aria-pressed="false" data-node-kind="external" data-node-sublabel="ключ установки" data-node-context="Компонент архитектуры">
+          <title>Модель · ключ установки · Компонент архитектуры</title>
+          <rect x="436.5" y="668" width="120" height="60" rx="8" class="c-mask"/>
+          <rect x="436.5" y="668" width="120" height="60" rx="8" class="c-external" data-animate="node" style="--step:8" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(442.5 674) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="820.2" y="490" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Модель</text>
-        <text data-detail="context" x="820.2" y="506" class="t-muted" font-size="9" text-anchor="middle">ключ сессии</text>
+          <text data-node-label="" data-detail-anchor="" x="496.5" y="696" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Модель</text>
+        <text data-detail="context" x="496.5" y="712" class="t-muted" font-size="9" text-anchor="middle">ключ установки</text>
         </g>
 
         <g id="node-proxy" data-node-id="proxy" data-node-label="Прокси" tabindex="0" role="button" aria-label="Фокус: Прокси, HTTP, если записан, Компонент архитектуры" aria-pressed="false" data-node-kind="external" data-node-sublabel="HTTP, если записан" data-node-context="Компонент архитектуры">
           <title>Прокси · HTTP, если записан · Компонент архитектуры</title>
-          <rect x="544.2" y="462" width="128" height="60" rx="8" class="c-mask"/>
-          <rect x="544.2" y="462" width="128" height="60" rx="8" class="c-external" data-animate="node" style="--step:8" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(550.2 468) scale(0.6875)">
+          <rect x="436.5" y="540" width="120" height="60" rx="8" class="c-mask"/>
+          <rect x="436.5" y="540" width="120" height="60" rx="8" class="c-external" data-animate="node" style="--step:9" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(442.5 546) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="608.2" y="490" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Прокси</text>
-        <text data-detail="context" x="608.2" y="506" class="t-muted" font-size="9" text-anchor="middle">HTTP, если записан</text>
+          <text data-node-label="" data-detail-anchor="" x="496.5" y="568" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Прокси</text>
+        <text data-detail="context" x="496.5" y="584" class="t-muted" font-size="9" text-anchor="middle">HTTP, если записан</text>
         </g>
 
         <!-- Connection labels -->
-        <g data-detail="context" data-edge-from="browser" data-edge-to="web" data-edge-label="страницы" data-edge-key="0" data-edge-id="browser-web">
-          <rect x="267.6" y="165" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="291.8" y="175" class="t-edge-default" font-size="8" text-anchor="middle">страницы</text>
+        <g data-detail="context" data-edge-from="this-computer" data-edge-to="web" data-edge-label="обычный запуск" data-edge-key="0" data-edge-id="here-web">
+          <rect x="143.4" y="207" width="77.2" height="14" rx="3" class="c-mask"/>
+          <text x="182" y="217" class="t-edge-default" font-size="8" text-anchor="middle">обычный запуск</text>
         </g>
-        <g data-detail="context" data-edge-from="web" data-edge-to="core" data-edge-label="ход" data-edge-key="1" data-edge-id="web-core">
-          <rect x="422.1627906976733" y="353.5" width="30" height="14" rx="3" class="c-mask"/>
-          <text x="437.1627906976733" y="363.5" class="t-edge-default" font-size="8" text-anchor="middle">ход</text>
+        <g data-detail="context" data-edge-from="other-computer" data-edge-to="web" data-edge-label="HTTPS и вход" data-edge-key="1" data-edge-id="there-web">
+          <rect x="64.4" y="451" width="67.6" height="14" rx="3" class="c-mask"/>
+          <text x="98.2" y="461" class="t-edge-security" font-size="8" text-anchor="middle">HTTPS и вход</text>
         </g>
-        <g data-detail="context" data-edge-from="web" data-edge-to="scan" data-edge-label="скан или картинка" data-edge-key="2" data-edge-id="web-scan">
-          <rect x="231.39999999999998" y="293" width="91.6" height="14" rx="3" class="c-mask"/>
-          <text x="277.2" y="303" class="t-edge-default" font-size="8" text-anchor="middle">скан или картинка</text>
+        <g data-detail="context" data-edge-from="web" data-edge-to="core" data-edge-label="ход и субъект" data-edge-key="2" data-edge-id="web-core">
+          <rect x="329.1" y="444.65116279069923" width="72.4" height="14" rx="3" class="c-mask"/>
+          <text x="365.3" y="454.65116279069923" class="t-edge-default" font-size="8" text-anchor="middle">ход и субъект</text>
         </g>
-        <g data-detail="context" data-edge-from="scan" data-edge-to="core" data-edge-label="надпись" data-edge-key="3" data-edge-id="scan-core">
-          <rect x="265.4" y="421" width="43.6" height="14" rx="3" class="c-mask"/>
-          <text x="287.2" y="431" class="t-edge-default" font-size="8" text-anchor="middle">надпись</text>
+        <g data-detail="context" data-edge-from="web" data-edge-to="scan" data-edge-label="скан или картинка" data-edge-key="3" data-edge-id="web-scan">
+          <rect x="212" y="383" width="91.6" height="14" rx="3" class="c-mask"/>
+          <text x="257.8" y="393" class="t-edge-default" font-size="8" text-anchor="middle">скан или картинка</text>
         </g>
-        <g data-detail="context" data-edge-from="core" data-edge-to="store" data-edge-label="читает и пишет" data-edge-key="4" data-edge-id="core-store">
-          <rect x="108.4" y="477" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="147" y="487" class="t-edge-default" font-size="8" text-anchor="middle">читает и пишет</text>
+        <g data-detail="context" data-edge-from="scan" data-edge-to="core" data-edge-label="надпись" data-edge-key="4" data-edge-id="scan-core">
+          <rect x="475.8" y="361" width="43.6" height="14" rx="3" class="c-mask"/>
+          <text x="497.6" y="371" class="t-edge-default" font-size="8" text-anchor="middle">надпись</text>
         </g>
-        <g data-detail="context" data-edge-from="core" data-edge-to="fragments" data-edge-label="если веса на месте" data-edge-key="5" data-edge-id="core-fragments">
-          <rect x="215.60000000000002" y="549" width="96.39999999999999" height="14" rx="3" class="c-mask"/>
-          <text x="263.8" y="559" class="t-edge-default" font-size="8" text-anchor="middle">если веса на месте</text>
+        <g data-detail="context" data-edge-from="core" data-edge-to="store" data-edge-label="читает и пишет" data-edge-key="5" data-edge-id="core-store">
+          <rect x="658.9499999999999" y="216" width="77.2" height="14" rx="3" class="c-mask"/>
+          <text x="697.55" y="226" class="t-edge-default" font-size="8" text-anchor="middle">читает и пишет</text>
         </g>
-        <g data-detail="context" data-edge-from="core" data-edge-to="model" data-edge-label="без прокси" data-edge-key="6" data-edge-id="core-model">
-          <rect x="549.1" y="526" width="58" height="14" rx="3" class="c-mask"/>
-          <text x="578.1" y="536" class="t-edge-default" font-size="8" text-anchor="middle">без прокси</text>
+        <g data-detail="context" data-edge-from="core" data-edge-to="fragments" data-edge-label="если веса на месте" data-edge-key="6" data-edge-id="core-fragments">
+          <rect x="677.5999999999999" y="383" width="96.39999999999999" height="14" rx="3" class="c-mask"/>
+          <text x="725.8" y="393" class="t-edge-default" font-size="8" text-anchor="middle">если веса на месте</text>
         </g>
-        <g data-detail="context" data-edge-from="core" data-edge-to="proxy" data-edge-label="если прокси записан" data-edge-key="7" data-edge-id="core-proxy">
-          <rect x="422.4" y="488" width="101.2" height="14" rx="3" class="c-mask"/>
-          <text x="473" y="498" class="t-edge-default" font-size="8" text-anchor="middle">если прокси записан</text>
+        <g data-detail="context" data-edge-from="core" data-edge-to="model" data-edge-label="без прокси" data-edge-key="7" data-edge-id="core-model">
+          <rect x="620.6" y="553" width="58" height="14" rx="3" class="c-mask"/>
+          <text x="649.6" y="563" class="t-edge-default" font-size="8" text-anchor="middle">без прокси</text>
         </g>
-        <g data-detail="context" data-edge-from="proxy" data-edge-to="model" data-edge-label="к модели" data-edge-key="8" data-edge-id="proxy-model">
-          <rect x="690" y="479" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="714.2" y="489" class="t-edge-default" font-size="8" text-anchor="middle">к модели</text>
+        <g data-detail="context" data-edge-from="core" data-edge-to="proxy" data-edge-label="если прокси записан" data-edge-key="8" data-edge-id="core-proxy">
+          <rect x="485.4" y="489" width="101.2" height="14" rx="3" class="c-mask"/>
+          <text x="536" y="499" class="t-edge-default" font-size="8" text-anchor="middle">если прокси записан</text>
+        </g>
+        <g data-detail="context" data-edge-from="proxy" data-edge-to="model" data-edge-label="к модели" data-edge-key="9" data-edge-id="proxy-model">
+          <rect x="431.1" y="627" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="455.3" y="637" class="t-edge-default" font-size="8" text-anchor="middle">к модели</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Машина владельца">
-          <rect data-graph-role="structural-frame-label-mask" x="48" y="58" width="96.39999999999999" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="52" y="71" class="t-cloud" font-size="9" font-weight="600">Машина владельца</text>
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Один процесс">
+          <rect data-graph-role="structural-frame-label-mask" x="52" y="186" width="74.8" height="16" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="56" y="199" class="t-cloud" font-size="9" font-weight="600">Один процесс</text>
         </g>
 
         <!-- Legend -->
         <g data-legend="" data-legend-bridge="">
-          <text x="40" y="702" class="t-primary" font-size="12" font-weight="650">Легенда</text>
-          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="Фронтенд" data-legend-x="40" data-legend-baseline="722" data-legend-width="93">
-            <rect x="40" y="713" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
-            <text x="62" y="722" class="t-muted" font-size="10" font-weight="500">Фронтенд</text>
+          <text x="40" y="760" class="t-primary" font-size="12" font-weight="650">Легенда</text>
+          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="Фронтенд" data-legend-x="40" data-legend-baseline="780" data-legend-width="93">
+            <rect x="40" y="771" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
+            <text x="62" y="780" class="t-muted" font-size="10" font-weight="500">Фронтенд</text>
           </g>
-          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Бэкенд" data-legend-x="155" data-legend-baseline="722" data-legend-width="81">
-            <rect x="155" y="713" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
-            <text x="177" y="722" class="t-muted" font-size="10" font-weight="500">Бэкенд</text>
+          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Бэкенд" data-legend-x="155" data-legend-baseline="780" data-legend-width="81">
+            <rect x="155" y="771" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
+            <text x="177" y="780" class="t-muted" font-size="10" font-weight="500">Бэкенд</text>
           </g>
-          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="База данных" data-legend-x="258" data-legend-baseline="722" data-legend-width="112">
-            <rect x="258" y="713" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
-            <text x="280" y="722" class="t-muted" font-size="10" font-weight="500">База данных</text>
+          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="База данных" data-legend-x="258" data-legend-baseline="780" data-legend-width="112">
+            <rect x="258" y="771" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
+            <text x="280" y="780" class="t-muted" font-size="10" font-weight="500">База данных</text>
           </g>
-          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="Внешний" data-legend-x="392" data-legend-baseline="722" data-legend-width="87">
-            <rect x="392" y="713" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
-            <text x="414" y="722" class="t-muted" font-size="10" font-weight="500">Внешний</text>
+          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="Внешний" data-legend-x="392" data-legend-baseline="780" data-legend-width="87">
+            <rect x="392" y="771" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
+            <text x="414" y="780" class="t-muted" font-size="10" font-weight="500">Внешний</text>
           </g>
         </g>
       </svg>
@@ -6716,6 +6735,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
+          <h3>Вход</h3>
+        </div>
+        <ul>
+          <li>Обычный запуск не спрашивает пароль</li>
+          <li>С другого компьютера только HTTPS</li>
+          <li>Администратор, руководитель и исполнитель репетируют за себя</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot emerald"></div>
           <h3>Досье</h3>
         </div>
         <ul>
@@ -6726,12 +6757,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
       <div class="card">
         <div class="card-header">
-          <div class="card-dot emerald"></div>
-          <h3>На машине</h3>
+          <div class="card-dot amber"></div>
+          <h3>На установке</h3>
         </div>
         <ul>
-          <li>Шпаргалка проекта в поиск не входит</li>
-          <li>Распознанный текст в поиск не входит</li>
+          <li>Шпаргалка и распознанный текст в поиск не входят</li>
+          <li>Второй процесс в режиме входа хранилище не открывает</li>
         </ul>
       </div>
     </div>
@@ -8204,12 +8235,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             };
           }).filter(function (edge) { return edge && edge.points.length > 1; });
 
-          var nodes = Array.prototype.slice.call(root.querySelectorAll('[data-node-id][data-animate="node"]')).map(function (element, index) {
+          var nodeSelector = sequence ? '[data-animate="node"]' : '[data-node-id][data-animate="node"]';
+          var nodes = Array.prototype.slice.call(root.querySelectorAll(nodeSelector)).map(function (element, index) {
+            var wrapper = sequence ? element.closest('[data-node-id]') : element;
+            if (!wrapper) return null;
             var box;
             try { box = element.getBBox(); } catch (_) { return null; }
             var painted = element.querySelector('[class*="c-"]') || element;
             var computed = getComputedStyle(painted);
-            var windows = sequence && sequence.nodes[element.getAttribute('data-node-id')];
+            var windows = sequence && sequence.nodes[wrapper.getAttribute('data-node-id')];
             return {
               x: box.x,
               y: box.y,
@@ -16694,99 +16728,5 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       }
     });
   </script>
-<!-- archify-update-notice:start --><style data-archify-update-notice-style="">.archify-update-notice{display:flex;justify-content:center;box-sizing:border-box;width:100%;margin:16px 0 20px;grid-column:1/-1;flex:1 0 100%;font:500 11px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:0;text-align:center}
-.page-feedback>.archify-update-notice{margin:0}
-.archify-update-notice[data-header]{position:absolute;width:max-content;margin:0;z-index:10}
-.archify-update-notice__pill{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:8px;row-gap:2px;box-sizing:border-box;width:max-content;max-width:calc(100% - 32px);padding:2px 2px 2px 12px;border:1px solid rgba(100,116,139,.30);border-radius:14px;background:rgba(255,255,255,.88);color:#475569}
-.archify-update-notice[data-header] .archify-update-notice__pill{flex-wrap:nowrap;max-width:none;white-space:nowrap}
-.archify-update-notice__link,.archify-update-notice__copy{color:#0f766e;text-decoration:underline;text-underline-offset:2px}
-.archify-update-notice__copy{font:inherit;background:none;border:0;padding:0;cursor:pointer}
-.archify-update-notice__close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;color:#64748b;cursor:pointer;font-size:14px;line-height:1}
-.archify-update-notice__close:hover{background:rgba(100,116,139,.16)}
-.archify-update-notice__close:focus-within{outline:2px solid currentColor;outline-offset:1px}
-.archify-update-notice__dismiss{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none}
-.archify-update-notice:has(.archify-update-notice__dismiss:checked){display:none}
-html[data-theme="dark"] .archify-update-notice__pill{background:rgba(15,23,42,.80);color:#cbd5e1;border-color:rgba(148,163,184,.28)}
-html[data-theme="dark"] :is(.archify-update-notice__link,.archify-update-notice__copy){color:#5eead4}
-html[data-theme="dark"] .archify-update-notice__close{color:#94a3b8}
-@media (prefers-color-scheme:dark){html:not([data-theme]) .archify-update-notice__pill{background:rgba(15,23,42,.80);color:#cbd5e1;border-color:rgba(148,163,184,.28)}html:not([data-theme]) :is(.archify-update-notice__link,.archify-update-notice__copy){color:#5eead4}}
-html .archify-update-notice[data-header] .archify-update-notice__pill{border-color:color-mix(in srgb,var(--panel-border,#94a3b8) 85%,transparent);background:color-mix(in srgb,var(--panel,#fff) 78%,transparent);box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 20px -14px rgba(15,23,42,.22);backdrop-filter:blur(12px)}
-html[data-present="true"] .archify-update-notice,html[data-embed="true"] .archify-update-notice{display:none}
-@media (min-width:1080px){html:not([data-present="true"], [data-embed="true"]):has(.archify-update-notice[data-viewer]) .header-row{width:fit-content;max-width:100%}}
-@media print{.archify-update-notice{display:none!important}}</style>
-<div class="archify-update-notice no-print" data-archify-update-notice="" data-installed-version="3.3.1" data-available-version="3.3.2" role="note" aria-label="Archify update"><div class="archify-update-notice__pill"><span class="archify-update-notice__text">↑ Archify 3.3.2 available</span><button class="archify-update-notice__copy" type="button" hidden data-prompt="Update my installed Archify skill to 3.3.2 (confirm my current install method and scope first, then follow https://archify.si/llms.txt)." data-copied-label="Copied for Agent"><span aria-live="polite">Copy update prompt</span></button><a class="archify-update-notice__link" href="https://github.com/tt-a1i/archify/releases/tag/v3.3.2" target="_blank" rel="noopener noreferrer">Notes</a><label class="archify-update-notice__close" title="Dismiss update notice"><input class="archify-update-notice__dismiss" type="checkbox" aria-label="Dismiss update notice"><span aria-hidden="true">×</span></label></div><script>(() => {
-  const notice = document.currentScript.parentElement;
-  const copy = notice.querySelector('.archify-update-notice__copy');
-  const label = copy.firstElementChild;
-  const originalLabel = label.textContent;
-  let resetLabel;
-  copy.hidden = false;
-  copy.addEventListener('click', async () => {
-    const prompt = copy.dataset.prompt;
-    try {
-      await navigator.clipboard.writeText(prompt);
-    } catch {
-      const textarea = document.createElement('textarea');
-      textarea.value = prompt;
-      textarea.readOnly = true;
-      textarea.style.cssText = 'position:fixed;inset:0 auto auto 0;opacity:0';
-      document.body.append(textarea);
-      textarea.focus({ preventScroll: true });
-      textarea.select();
-      try {
-        if (!document.execCommand('copy')) return;
-      } catch {
-        return;
-      } finally {
-        textarea.remove();
-        copy.focus({ preventScroll: true });
-      }
-    }
-    label.textContent = copy.dataset.copiedLabel;
-    copy.dataset.copied = 'true';
-    clearTimeout(resetLabel);
-    resetLabel = setTimeout(() => {
-      label.textContent = originalLabel;
-      delete copy.dataset.copied;
-    }, 2000);
-  });
-
-  const header = document.querySelector('.header');
-  const toolbar = document.querySelector('.toolbar');
-  const title = header?.querySelector('h1');
-  const root = document.documentElement;
-  if (!title || !toolbar || root.matches('[data-archify-artifact="explainer"], [data-hosted="explainer"]')) return;
-  const row = title.closest('.header-row') || title;
-  const footer = notice.parentElement;
-  notice.dataset.viewer = '';
-  const wide = matchMedia('(min-width: 1080px)');
-  const pill = notice.firstElementChild;
-  function dock() {
-    if (!notice.isConnected) {
-      observer.disconnect();
-      return;
-    }
-    const box = pill.getBoundingClientRect();
-    if (!box.width) return;
-    const heading = row.getBoundingClientRect();
-    const left = Math.max(heading.right, title.getBoundingClientRect().right) + 12;
-    const right = toolbar.getBoundingClientRect().left - 12;
-    if (!wide.matches || right - left < box.width) {
-      if (notice.hasAttribute('data-header')) {
-        delete notice.dataset.header;
-        footer.append(notice);
-      }
-      return;
-    }
-    notice.style.left = (left + (right - left - box.width) / 2 + scrollX) + 'px';
-    notice.style.top = (heading.top + (heading.height - box.height) / 2 + scrollY) + 'px';
-    if (!notice.hasAttribute('data-header')) {
-      notice.dataset.header = '';
-      document.body.append(notice);
-    }
-  }
-  const observer = new ResizeObserver(() => requestAnimationFrame(dock));
-  for (const element of new Set([root, header, row, title, toolbar, pill])) observer.observe(element);
-})();</script></div><!-- archify-update-notice:end -->
 </body>
 </html>
