@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,11 +7,13 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import type { AddressInfo } from "node:net";
 import { Agent, request as httpRequest, type Server } from "node:http";
+import { request as httpsRequest } from "node:https";
 
 import { ABSENT_FACT, DRAFT_LIMIT, openTrainer } from "../src/trainer.ts";
 import { ModelFailure } from "../src/model.ts";
 import { FILE_BODY_LIMIT, startWeb, TEXT_BODY_LIMIT } from "../src/web.ts";
 import { MODEL_DETAIL_TEXT } from "../src/web-pages.ts";
+import { selfSignedCertificate } from "./entrance-cert.ts";
 import { withoutTime } from "./records.ts";
 
 const directories: string[] = [];
@@ -276,7 +278,9 @@ test("ошибка записи не останавливает веб", async (
     readCase() {
       return undefined;
     },
-    saveProfile() {},
+    saveProfile() {
+      return { ok: true as const };
+    },
     readProfile() {
       return { resume: "", portfolio: "", cases: "" };
     },
@@ -377,6 +381,33 @@ test("ошибка записи не останавливает веб", async (
     },
     readRoleText() {
       return "";
+    },
+    hasActingAdministrator() {
+      return false;
+    },
+    createFirstAdministrator() {
+      return { ok: false, reason: "forbidden" as const };
+    },
+    createAccount() {
+      return { ok: false, reason: "forbidden" as const };
+    },
+    changePassword() {
+      return { ok: false, reason: "forbidden" as const };
+    },
+    disableAccount() {
+      return { ok: false, reason: "forbidden" as const };
+    },
+    listAccounts() {
+      return [];
+    },
+    openEntrance() {
+      return { ok: false, reason: "refused" as const };
+    },
+    resumeEntrance() {
+      return undefined;
+    },
+    endEntrance() {
+      return false;
     },
   });
 
@@ -4727,6 +4758,921 @@ test("следующий шаг ведёт ссылкой, а пустая се�
     assert.equal(linkedFailure(page, "Первый вопрос не открылся."), "Первый вопрос не открылся.");
     assert.match(page, /#4a5164/);
     assert.match(page, /#3f4658/);
+  } finally {
+    await close(server);
+  }
+});
+
+type RawResponse = {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+};
+
+function rawRequest(options: {
+  secure?: boolean;
+  port: number;
+  path: string;
+  method?: string;
+  host?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const requestOptions = {
+      hostname: "127.0.0.1",
+      port: options.port,
+      path: options.path,
+      method: options.method ?? "GET",
+      headers: {
+        ...(options.host ? { host: options.host } : {}),
+        ...(options.body !== undefined ? { "content-length": String(Buffer.byteLength(options.body)) } : {}),
+        ...(options.headers ?? {}),
+      },
+    };
+    const onResponse = (response: import("node:http").IncomingMessage): void => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () =>
+        resolve({
+          status: response.statusCode ?? 0,
+          headers: response.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        }),
+      );
+    };
+    const request = options.secure
+      ? httpsRequest({ ...requestOptions, rejectUnauthorized: false }, onResponse)
+      : httpRequest(requestOptions, onResponse);
+    request.on("error", reject);
+    request.end(options.body);
+  });
+}
+
+function postForm(
+  base: string,
+  path: string,
+  data: Record<string, string> | URLSearchParams,
+  cookie?: string,
+  origin?: string | null,
+): Promise<Response> {
+  const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded" };
+  if (origin !== null) {
+    headers.origin = origin ?? base;
+  }
+  if (cookie) {
+    headers.cookie = cookie;
+  }
+  return fetch(`${base}${path}`, {
+    method: "POST",
+    redirect: "manual",
+    headers,
+    body: new URLSearchParams(data),
+  });
+}
+
+async function loginRequest(base: string, login: string, password: string, origin?: string | null): Promise<Response> {
+  return postForm(base, "/login", { login, password }, undefined, origin ?? base);
+}
+
+function cookieOf(response: Response): string {
+  const raw = response.headers.get("set-cookie") ?? "";
+  const first = raw.split(";")[0] ?? "";
+  assert.match(first, /^entrance=/);
+  return first;
+}
+
+async function loginCookie(base: string, login: string, password: string): Promise<string> {
+  const response = await loginRequest(base, login, password);
+  assert.equal(response.status, 303);
+  return cookieOf(response);
+}
+
+async function bootstrap(base: string, login: string, password: string): Promise<Response> {
+  return postForm(base, "/bootstrap", { login, password });
+}
+
+function entranceTrainer(directory = tempDirectory()) {
+  const trainer = openTrainer(directory, undefined, undefined, { entrance: true });
+  opened.push(trainer);
+  return trainer;
+}
+
+function startEntranceServer(
+  trainer: ReturnType<typeof openTrainer>,
+  hostNames: string[] = ["127.0.0.1", "localhost"],
+  tls?: { certPath: string; keyPath: string },
+) {
+  return startWeb(trainer, 0, { server: true, bindAddress: "127.0.0.1", hostNames, tls });
+}
+
+test("режим входа закрывает страницы без входа, а первый администратор заводится только с этого компьютера", async () => {
+  const directory = tempDirectory();
+  const trainer = entranceTrainer(directory);
+  const server = await startEntranceServer(trainer, ["127.0.0.1", "localhost", "other.test"]);
+  try {
+    const { port, address } = server.address() as AddressInfo;
+    assert.equal(address, "127.0.0.1");
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await fetch(base)).status, 401);
+    assert.equal((await fetch(`${base}/cases`)).status, 401);
+    const blocked = await postForm(base, "/keys", {
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-ENTR",
+    });
+    assert.equal(blocked.status, 401);
+    assert.equal(trainer.listKeys().length, 0);
+
+    const loginPage = await fetch(`${base}/login`);
+    assert.equal(loginPage.status, 200);
+    assert.equal((await loginPage.text()).includes('action="/login"'), true);
+    const bootstrapPage = await fetch(`${base}/bootstrap`);
+    assert.equal(bootstrapPage.status, 200);
+    assert.equal((await bootstrapPage.text()).includes('action="/bootstrap"'), true);
+
+    const otherHost = await rawRequest({
+      port,
+      path: "/bootstrap",
+      method: "POST",
+      host: `other.test:${port}`,
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: `http://other.test:${port}` },
+      body: new URLSearchParams({ login: "evil", password: "evilpass1" }).toString(),
+    });
+    assert.equal(otherHost.status, 403);
+    assert.equal(trainer.hasActingAdministrator(), false);
+    assert.equal((await rawRequest({ port, path: "/bootstrap", host: `other.test:${port}` })).status, 403);
+
+    const created = await bootstrap(base, "admin", "adminpass1");
+    assert.equal(created.status, 303);
+    assert.equal(created.headers.get("location"), "/login");
+    assert.equal(trainer.hasActingAdministrator(), true);
+    const admin = { login: "admin", role: "администратор" as const, executorId: "владелец" };
+    assert.equal(trainer.listAccounts(admin)[0]?.executorId, "владелец");
+    assert.equal((await bootstrap(base, "second", "secondpass")).status, 403);
+    assert.equal(trainer.listAccounts(admin).length, 1);
+
+    const wrong = await loginRequest(base, "admin", "wrongpass");
+    const unknown = await loginRequest(base, "ghost", "adminpass1");
+    assert.equal(wrong.status, 401);
+    assert.equal(unknown.status, 401);
+    const wrongBody = await wrong.text();
+    const unknownBody = await unknown.text();
+    assert.equal(wrongBody, unknownBody);
+    assert.equal(wrongBody.includes("wrongpass"), false);
+    assert.equal(unknownBody.includes("adminpass1"), false);
+    assert.equal(wrongBody.includes("scrypt"), false);
+    assert.equal(wrong.headers.get("set-cookie"), null);
+    assert.equal(unknown.headers.get("set-cookie"), null);
+
+    const good = await loginRequest(base, "admin", "adminpass1");
+    assert.equal(good.status, 303);
+    assert.equal(good.headers.get("location"), "/");
+    const setCookie = good.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /^entrance=/);
+    assert.equal(setCookie.includes("HttpOnly"), true);
+    assert.equal(setCookie.includes("SameSite=Lax"), true);
+    assert.equal(setCookie.includes("Path=/"), true);
+    assert.equal(setCookie.includes("Secure"), false);
+    const adminCookie = cookieOf(good);
+    assert.equal((await fetch(base, { headers: { cookie: adminCookie } })).status, 200);
+
+    const people = await fetch(`${base}/people`, { headers: { cookie: adminCookie } });
+    assert.equal(people.status, 200);
+    const peopleHtml = await people.text();
+    const database = new DatabaseSync(join(directory, "store.sqlite"), { readOnly: true });
+    let verifier = "";
+    try {
+      verifier = (
+        database.prepare("SELECT secret_verifier FROM accounts WHERE login = 'admin'").get() as {
+          secret_verifier: string;
+        }
+      ).secret_verifier;
+    } finally {
+      database.close();
+    }
+    assert.equal(peopleHtml.includes("adminpass1"), false);
+    assert.equal(peopleHtml.includes(verifier), false);
+    assert.equal(peopleHtml.includes("владелец"), true);
+
+    const leaderCreated = await postForm(
+      base,
+      "/people",
+      { login: "lead", password: "LeaderPass#1", role: "руководитель" },
+      adminCookie,
+    );
+    assert.equal(leaderCreated.status, 303);
+    const peopleAfter = await (await fetch(`${base}/people`, { headers: { cookie: adminCookie } })).text();
+    assert.equal(peopleAfter.includes("lead"), true);
+    assert.equal(peopleAfter.includes("LeaderPass#1"), false);
+
+    const logout = await postForm(base, "/logout", {}, adminCookie);
+    assert.equal(logout.status, 303);
+    assert.equal(logout.headers.get("location"), "/login");
+    assert.equal((logout.headers.get("set-cookie") ?? "").includes("Max-Age=0"), true);
+    assert.equal((await fetch(base, { headers: { cookie: adminCookie } })).status, 401);
+  } finally {
+    await close(server);
+  }
+});
+
+test("администратор ведёт людей и ключи, руководитель не видит секрет ключа, отключённый не входит", async () => {
+  const directory = tempDirectory();
+  const trainer = entranceTrainer(directory);
+  const server = await startEntranceServer(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await bootstrap(base, "admin", "adminpass1")).status, 303);
+    const admin = { login: "admin", role: "администратор" as const, executorId: "владелец" };
+    const adminCookie = await loginCookie(base, "admin", "adminpass1");
+
+    const savedKey = await postForm(
+      base,
+      "/keys",
+      {
+        protocol: "anthropic",
+        baseAddress: "https://api.anthropic.com",
+        modelName: "claude-sonnet",
+        secret: "sk-ant-api03-secret-WXYZ",
+      },
+      adminCookie,
+    );
+    assert.equal(savedKey.status, 303);
+    const adminKeys = await (await fetch(`${base}/keys`, { headers: { cookie: adminCookie } })).text();
+    assert.equal(adminKeys.includes("••••WXYZ"), true);
+    assert.equal(adminKeys.includes("sk-ant-api03-secret-WXYZ"), false);
+    const keyId = trainer.listKeys(admin)[0]?.id;
+    assert.ok(keyId);
+
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/people",
+          { login: "lead", password: "leadpass1", role: "руководитель" },
+          adminCookie,
+        )
+      ).status,
+      303,
+    );
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/people",
+          { login: "work", password: "workpass1", role: "исполнитель" },
+          adminCookie,
+        )
+      ).status,
+      303,
+    );
+    const accounts = trainer.listAccounts(admin);
+    const leaderLogin = accounts.find((account) => account.login === "lead");
+    const executorLogin = accounts.find((account) => account.login === "work");
+    assert.ok(leaderLogin && executorLogin);
+    assert.notEqual(leaderLogin.executorId, "владелец");
+    assert.notEqual(executorLogin.executorId, "владелец");
+    const leader = { login: "lead", role: "руководитель" as const, executorId: leaderLogin.executorId };
+    const executor = { login: "work", role: "исполнитель" as const, executorId: executorLogin.executorId };
+
+    const leaderCookie = await loginCookie(base, "lead", "leadpass1");
+    const leaderKeysPage = await fetch(`${base}/keys`, { headers: { cookie: leaderCookie } });
+    assert.equal(leaderKeysPage.status, 200);
+    const leaderKeysHtml = await leaderKeysPage.text();
+    assert.equal(leaderKeysHtml.includes("WXYZ"), false);
+    assert.equal(leaderKeysHtml.includes("sk-ant-api03-secret-WXYZ"), false);
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/keys",
+          {
+            protocol: "anthropic",
+            baseAddress: "https://api.anthropic.com",
+            modelName: "второй",
+            secret: "sk-ant-api03-secret-LEAD",
+          },
+          leaderCookie,
+        )
+      ).status,
+      403,
+    );
+    assert.equal(trainer.listKeys(admin).length, 1);
+    assert.equal((await fetch(`${base}/people`, { headers: { cookie: leaderCookie } })).status, 403);
+    assert.equal(
+      (await postForm(base, "/people", { login: "x", password: "password1", role: "исполнитель" }, leaderCookie))
+        .status,
+      403,
+    );
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/people/password",
+          { login: "lead", password: "password2" },
+          leaderCookie,
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await postForm(base, "/people/disable", { login: "work" }, leaderCookie)).status,
+      403,
+    );
+
+    const lastAdmin = await postForm(base, "/people/disable", { login: "admin" }, adminCookie);
+    assert.equal(lastAdmin.status, 303);
+    assert.equal(lastAdmin.headers.get("location"), "/people?error=lastAdmin");
+    assert.equal(trainer.listAccounts(admin).find((account) => account.login === "admin")?.state, "действует");
+    assert.equal((await fetch(base, { headers: { cookie: adminCookie } })).status, 200);
+
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/people",
+          { login: "admin2", password: "admin2pass", role: "администратор" },
+          adminCookie,
+        )
+      ).status,
+      303,
+    );
+    const admin2 = trainer.listAccounts(admin).find((account) => account.login === "admin2");
+    assert.ok(admin2);
+    assert.notEqual(admin2.executorId, "владелец");
+    const admin2Actor = { login: "admin2", role: "администратор" as const, executorId: admin2.executorId };
+    const admin2Cookie = await loginCookie(base, "admin2", "admin2pass");
+
+    const executorCookie = await loginCookie(base, "work", "workpass1");
+    assert.equal((await postForm(base, "/people/disable", { login: "admin" }, admin2Cookie)).status, 303);
+    assert.equal((await fetch(base, { headers: { cookie: adminCookie } })).status, 401);
+    assert.equal((await loginRequest(base, "admin", "adminpass1")).status, 401);
+    assert.equal((await postForm(base, "/people/disable", { login: "work" }, admin2Cookie)).status, 303);
+    assert.equal((await fetch(base, { headers: { cookie: executorCookie } })).status, 401);
+    assert.equal((await loginRequest(base, "work", "workpass1")).status, 401);
+
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/people/password",
+          { login: "lead", password: "newleadpass" },
+          admin2Cookie,
+        )
+      ).status,
+      303,
+    );
+    assert.equal((await loginRequest(base, "lead", "leadpass1")).status, 401);
+    const leaderNewCookie = await loginCookie(base, "lead", "newleadpass");
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/sessions/role",
+          { role: "аналитик", keyId, executorId: executor.executorId },
+          leaderNewCookie,
+        )
+      ).status,
+      303,
+    );
+    const openedRoleSession = trainer.listSessions(leader).at(-1);
+    assert.equal(openedRoleSession?.executorId, leader.executorId);
+    assert.equal(
+      (
+        await postForm(base, "/sessions/role", { role: "аналитик", keyId }, admin2Cookie)
+      ).status,
+      303,
+    );
+    const adminSession = trainer.listSessions(admin2Actor).at(-1);
+    assert.equal(adminSession?.executorId, admin2.executorId);
+  } finally {
+    await close(server);
+  }
+});
+
+test("все три роли открывают сессию по роли со своим идентификатором, форма его не подменяет", async () => {
+  const directory = tempDirectory();
+  const trainer = entranceTrainer(directory);
+  const server = await startEntranceServer(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await bootstrap(base, "admin", "adminpass1")).status, 303);
+    const admin = { login: "admin", role: "администратор" as const, executorId: "владелец" };
+    const adminCookie = await loginCookie(base, "admin", "adminpass1");
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/keys",
+          {
+            protocol: "anthropic",
+            baseAddress: "https://api.anthropic.com",
+            modelName: "claude-sonnet",
+            secret: "sk-ant-api03-secret-ROLE",
+          },
+          adminCookie,
+        )
+      ).status,
+      303,
+    );
+    const keyId = trainer.listKeys(admin)[0]?.id;
+    assert.ok(keyId);
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/people",
+          { login: "lead", password: "leadpass1", role: "руководитель" },
+          adminCookie,
+        )
+      ).status,
+      303,
+    );
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/people",
+          { login: "work", password: "workpass1", role: "исполнитель" },
+          adminCookie,
+        )
+      ).status,
+      303,
+    );
+    const accounts = trainer.listAccounts(admin);
+    const leaderLogin = accounts.find((account) => account.login === "lead");
+    const executorLogin = accounts.find((account) => account.login === "work");
+    assert.ok(leaderLogin && executorLogin);
+    assert.notEqual(leaderLogin.executorId, "владелец");
+    assert.notEqual(executorLogin.executorId, "владелец");
+    const adminId = "владелец";
+    const leaderId = leaderLogin.executorId;
+    const executorId = executorLogin.executorId;
+
+    for (const [login, password, role, expected, cookie] of [
+      ["admin", "adminpass1", "администратор", adminId, adminCookie],
+      ["lead", "leadpass1", "руководитель", leaderId, await loginCookie(base, "lead", "leadpass1")],
+      ["work", "workpass1", "исполнитель", executorId, await loginCookie(base, "work", "workpass1")],
+    ] as const) {
+      const posted = await postForm(
+        base,
+        "/sessions/role",
+        { role: "аналитик", keyId, executorId: "чужой-идентификатор" },
+        cookie,
+      );
+      assert.equal(posted.status, 303);
+      const location = posted.headers.get("location") ?? "";
+      assert.match(location, /^\/sessions\//);
+      const sessionId = decodeURIComponent(location.slice("/sessions/".length));
+      const actor = { login, role, executorId: expected };
+      assert.equal(trainer.readSession(sessionId, actor)?.executorId, expected);
+      if (login === "admin") {
+        assert.equal(expected, "владелец");
+      }
+      if (login === "lead") {
+        assert.equal(expected, leaderId);
+      }
+      if (login === "work") {
+        assert.equal(expected, executorId);
+      }
+    }
+
+    const executorCookie = await loginCookie(base, "work", "workpass1");
+    assert.equal(
+      (
+        await postForm(
+          base,
+          "/profile",
+          { resume: "ПРОФИЛЬ-ИСПОЛНИТЕЛЯ", portfolio: "", cases: "", executorId: leaderId },
+          executorCookie,
+        )
+      ).status,
+      303,
+    );
+    const executorActor = { login: "work", role: "исполнитель" as const, executorId };
+    const leaderActor = { login: "lead", role: "руководитель" as const, executorId: leaderId };
+    assert.equal(trainer.readProfile(executorId, executorActor)?.resume, "ПРОФИЛЬ-ИСПОЛНИТЕЛЯ");
+    assert.equal(trainer.readProfile(leaderId, leaderActor)?.resume, "");
+    const leaderProfile = await (await fetch(`${base}/profile`, { headers: { cookie: await loginCookie(base, "lead", "leadpass1") } })).text();
+    assert.equal(leaderProfile.includes("ПРОФИЛЬ-ИСПОЛНИТЕЛЯ"), false);
+  } finally {
+    await close(server);
+  }
+});
+
+test("руководитель ведёт проект и назначение, исполнитель проходит только назначенное", async () => {
+  const directory = tempDirectory();
+  const trainer = entranceTrainer(directory);
+  assert.ok(trainer.createFirstAdministrator({ login: "admin", password: "adminpass1" }).ok);
+  const admin = { login: "admin", role: "администратор" as const, executorId: "владелец" };
+  assert.equal(
+    trainer.saveKey({
+      protocol: "anthropic",
+      baseAddress: "https://api.anthropic.com",
+      modelName: "claude-sonnet",
+      secret: "sk-ant-api03-secret-WXYZ",
+      actor: admin,
+    }).ok,
+    true,
+  );
+  const keyId = trainer.listKeys(admin)[0]?.id;
+  assert.ok(keyId);
+  const leaderAccount = trainer.createAccount({
+    actor: admin,
+    login: "lead",
+    password: "leadpass1",
+    role: "руководитель",
+  });
+  assert.ok(leaderAccount.ok);
+  const executorAccount = trainer.createAccount({
+    actor: admin,
+    login: "work",
+    password: "workpass1",
+    role: "исполнитель",
+  });
+  assert.ok(executorAccount.ok);
+  const leader = {
+    login: "lead",
+    role: "руководитель" as const,
+    executorId: leaderAccount.account.executorId,
+  };
+  const executor = {
+    login: "work",
+    role: "исполнитель" as const,
+    executorId: executorAccount.account.executorId,
+  };
+  const savedCase = trainer.saveCase({ customerName: "Север", title: "Склад", actor: leader });
+  assert.ok(savedCase.ok);
+  const caseId = savedCase.caseRecord.id;
+  const approved = trainer.approveDossier({
+    caseId,
+    material: "МАТЕРИАЛ-ПРОЕКТА",
+    serviceLayer: "МАРКЕР-СЛУЖЕБНОГО-СЛОЯ",
+    crib: "Спросить про сроки.",
+    actor: leader,
+  });
+  assert.ok(approved.ok);
+  const dossierId = approved.dossier.id;
+  assert.ok(
+    trainer.addSourceFile({
+      caseId,
+      name: "служебный.txt",
+      layer: "serviceLayer",
+      extractedText: "СЛУЖЕБНЫЙ-ФАЙЛ-ПРОЕКТА",
+      actor: leader,
+    }).ok,
+  );
+  assert.ok(trainer.writePreparation({
+    caseId,
+    role: "аналитик",
+    executorId: leader.executorId,
+    note: "ПОДГОТОВКА-РУКОВОДИТЕЛЯ",
+    actor: leader,
+  }).ok);
+  assert.ok(
+    trainer.saveProfile({ resume: "ПРОФИЛЬ-РУКОВОДИТЕЛЯ", portfolio: "", cases: "", actor: leader }).ok,
+  );
+  assert.ok(
+    trainer.saveProfile({ resume: "ПРОФИЛЬ-ИСПОЛНИТЕЛЯ", portfolio: "", cases: "", actor: executor }).ok,
+  );
+
+  const server = await startEntranceServer(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const adminCookie = await loginCookie(base, "admin", "adminpass1");
+    const leaderCookie = await loginCookie(base, "lead", "leadpass1");
+    const executorCookie = await loginCookie(base, "work", "workpass1");
+
+    const executorCases = await (await fetch(`${base}/cases`, { headers: { cookie: executorCookie } })).text();
+    assert.equal(executorCases.includes("Склад"), false);
+    const unassignedPage = await fetch(`${base}/cases/${caseId}`, { headers: { cookie: executorCookie } });
+    assert.equal(unassignedPage.status, 404);
+    assert.equal((await unassignedPage.text()).includes("МАТЕРИАЛ-ПРОЕКТА"), false);
+    const refusedSession = await postForm(
+      base,
+      `/cases/${caseId}/session`,
+      { side: "заказчик", character: "заказчик", role: "аналитик", keyId },
+      executorCookie,
+    );
+    assert.equal(refusedSession.status, 404);
+    assert.deepEqual(trainer.listSessions(executor), []);
+
+    const assigned = await postForm(
+      base,
+      `/cases/${caseId}/assignment`,
+      { executorId: executor.executorId, act: "assign" },
+      leaderCookie,
+    );
+    assert.equal(assigned.status, 303);
+    assert.deepEqual(trainer.listAssignments(caseId, leader), [
+      { executorId: executor.executorId, caseId },
+    ]);
+    assert.equal(
+      (
+        await postForm(
+          base,
+          `/cases/${caseId}/assignment`,
+          { executorId: executor.executorId, act: "assign" },
+          adminCookie,
+        )
+      ).status,
+      403,
+    );
+
+    assert.ok(trainer.writePreparation({
+      caseId,
+      role: "аналитик",
+      executorId: executor.executorId,
+      note: "ПОДГОТОВКА-ИСПОЛНИТЕЛЯ",
+      actor: executor,
+    }).ok);
+    assert.ok(trainer.writePreparation({
+      caseId,
+      role: "аналитик",
+      executorId: leader.executorId,
+      note: "ПОДГОТОВКА-РУКОВОДИТЕЛЯ",
+      actor: leader,
+    }).ok);
+
+    const assignedPage = await fetch(`${base}/cases/${caseId}`, { headers: { cookie: executorCookie } });
+    assert.equal(assignedPage.status, 200);
+    const assignedHtml = await assignedPage.text();
+    assert.equal(assignedHtml.includes("МАТЕРИАЛ-ПРОЕКТА"), true);
+    assert.equal(assignedHtml.includes("МАРКЕР-СЛУЖЕБНОГО-СЛОЯ"), false);
+    assert.equal(assignedHtml.includes("СЛУЖЕБНЫЙ-ФАЙЛ-ПРОЕКТА"), false);
+    assert.equal(assignedHtml.includes("Служебный слой"), false);
+    const serviceLayerQuery = await (
+      await fetch(`${base}/cases/${caseId}?layer=serviceLayer`, { headers: { cookie: executorCookie } })
+    ).text();
+    assert.equal(serviceLayerQuery.includes("МАРКЕР-СЛУЖЕБНОГО-СЛОЯ"), false);
+
+    const openedSession = await postForm(
+      base,
+      `/cases/${caseId}/session`,
+      {
+        side: "заказчик",
+        character: "заказчик",
+        role: "аналитик",
+        keyId,
+        executorId: leader.executorId,
+      },
+      executorCookie,
+    );
+    assert.equal(openedSession.status, 303);
+    const sessionLocation = openedSession.headers.get("location") ?? "";
+    assert.match(sessionLocation, /^\/sessions\//);
+    const executorSessionId = decodeURIComponent(sessionLocation.slice("/sessions/".length));
+    assert.equal(trainer.readSession(executorSessionId, executor)?.executorId, executor.executorId);
+    const sessionPage = await fetch(`${base}/sessions/${executorSessionId}`, { headers: { cookie: executorCookie } });
+    assert.equal(sessionPage.status, 200);
+    const sessionHtml = await sessionPage.text();
+    assert.equal(sessionHtml.includes("МАТЕРИАЛ-ПРОЕКТА"), true);
+    assert.equal(sessionHtml.includes("МАРКЕР-СЛУЖЕБНОГО-СЛОЯ"), false);
+
+    assert.equal(
+      (
+        await postForm(
+          base,
+          `/cases/${caseId}/approve`,
+          { material: "ЧУЖОЕ-ДОСЬЕ", serviceLayer: "", crib: "" },
+          executorCookie,
+        )
+      ).status,
+      403,
+    );
+    assert.equal(trainer.readApprovedDossier(caseId, leader)?.material, "МАТЕРИАЛ-ПРОЕКТА");
+    assert.equal((await postForm(base, "/cases", { customerId: savedCase.caseRecord.customerId, title: "Чужой" }, executorCookie)).status, 403);
+    assert.equal((await postForm(base, "/customers", { customerName: "Юг", title: "Касса" }, executorCookie)).status, 403);
+    assert.equal((await postForm(base, "/keys", { protocol: "anthropic", baseAddress: "x", modelName: "y", secret: "z" }, executorCookie)).status, 403);
+    assert.equal(
+      (await postForm(base, `/cases/${caseId}/assignment`, { executorId: executor.executorId, act: "revoke" }, executorCookie)).status,
+      403,
+    );
+
+    const adminOpen = await postForm(
+      base,
+      `/cases/${caseId}/session`,
+      { side: "заказчик", character: "заказчик", role: "разработчик", keyId },
+      adminCookie,
+    );
+    assert.equal(adminOpen.status, 303);
+    const adminSessionId = decodeURIComponent((adminOpen.headers.get("location") ?? "").slice("/sessions/".length));
+    assert.equal(trainer.readSession(adminSessionId, admin)?.executorId, "владелец");
+    const leaderOpen = await postForm(
+      base,
+      `/cases/${caseId}/session`,
+      { side: "заказчик", character: "заказчик", role: "технический архитектор", keyId },
+      leaderCookie,
+    );
+    assert.equal(leaderOpen.status, 303);
+    const leaderSessionId = decodeURIComponent((leaderOpen.headers.get("location") ?? "").slice("/sessions/".length));
+    assert.equal(trainer.readSession(leaderSessionId, leader)?.executorId, leader.executorId);
+
+    const foreignPage = await fetch(`${base}/sessions/${executorSessionId}`, {
+      headers: { cookie: leaderCookie },
+    });
+    assert.equal(foreignPage.status, 404);
+    assert.equal(trainer.readTranscript(executorSessionId, leader), undefined);
+    assert.equal(trainer.readProfile(executor.executorId, leader), undefined);
+    assert.equal(trainer.readPreparation(caseId, "аналитик", executor.executorId, leader), undefined);
+    assert.deepEqual(trainer.readPreparationEntries(caseId, "аналитик", executor.executorId, leader), []);
+    assert.equal(trainer.readPreparation(caseId, "аналитик", leader.executorId, leader)?.notes[0], "ПОДГОТОВКА-РУКОВОДИТЕЛЯ");
+    const leaderProject = await (await fetch(`${base}/cases/${caseId}`, { headers: { cookie: leaderCookie } })).text();
+    const leaderServiceLayer = await (
+      await fetch(`${base}/cases/${caseId}?layer=serviceLayer`, { headers: { cookie: leaderCookie } })
+    ).text();
+    assert.equal(leaderServiceLayer.includes("МАРКЕР-СЛУЖЕБНОГО-СЛОЯ"), true);
+    assert.equal(leaderProject.includes("ПОДГОТОВКА-ИСПОЛНИТЕЛЯ"), false);
+    assert.equal(leaderProject.includes("WXYZ"), false);
+    const leaderKeys = await (await fetch(`${base}/keys`, { headers: { cookie: leaderCookie } })).text();
+    assert.equal(leaderKeys.includes("WXYZ"), false);
+    const executorProfile = await (await fetch(`${base}/profile`, { headers: { cookie: executorCookie } })).text();
+    assert.equal(executorProfile.includes("ПРОФИЛЬ-ИСПОЛНИТЕЛЯ"), true);
+    assert.equal(executorProfile.includes("ПРОФИЛЬ-РУКОВОДИТЕЛЯ"), false);
+
+    const revoked = await postForm(
+      base,
+      `/cases/${caseId}/assignment`,
+      { executorId: executor.executorId, act: "revoke" },
+      leaderCookie,
+    );
+    assert.equal(revoked.status, 303);
+    assert.equal(trainer.readSession(executorSessionId, executor)?.status, "open");
+    assert.equal(
+      (await fetch(`${base}/sessions/${executorSessionId}`, { headers: { cookie: executorCookie } })).status,
+      200,
+    );
+    const secondOpen = await postForm(
+      base,
+      `/cases/${caseId}/session`,
+      { side: "заказчик", character: "заказчик", role: "функциональный архитектор", keyId },
+      executorCookie,
+    );
+    assert.equal(secondOpen.status, 404);
+    assert.equal(trainer.listSessions(executor).length, 1);
+  } finally {
+    await close(server);
+  }
+});
+
+test("обычный запуск слушает только этот компьютер и не спрашивает пароль", async () => {
+  const trainer = start(tempDirectory());
+  const server = await startWeb(trainer);
+  try {
+    const { port, address } = server.address() as AddressInfo;
+    assert.equal(address, "127.0.0.1");
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await fetch(base)).status, 200);
+    assert.equal((await fetch(`${base}/login`)).status, 404);
+    assert.equal(await statusWithHost(base, `evil.example:${port}`, "GET"), 403);
+  } finally {
+    await close(server);
+  }
+  const forced = await startWeb(trainer, 0, {
+    server: false,
+    bindAddress: "0.0.0.0",
+    hostNames: ["127.0.0.1", "localhost"],
+  });
+  try {
+    const { port, address } = forced.address() as AddressInfo;
+    assert.equal(address, "127.0.0.1");
+    assert.equal((await fetch(`http://127.0.0.1:${port}`)).status, 200);
+  } finally {
+    await close(forced);
+  }
+});
+
+test("режим входа принимает только имена Host из списка, а чужой адрес привязки без TLS отвергается", async () => {
+  const trainer = entranceTrainer();
+  assert.ok(trainer.createFirstAdministrator({ login: "admin", password: "adminpass1" }).ok);
+  const server = await startEntranceServer(trainer, ["allowed.test"]);
+  try {
+    const { port } = server.address() as AddressInfo;
+    assert.equal((await rawRequest({ port, path: "/login", host: `127.0.0.1:${port}` })).status, 403);
+    assert.equal((await rawRequest({ port, path: "/login", host: `allowed.test:${port}` })).status, 200);
+    assert.equal((await rawRequest({ port, path: "/login", host: `evil.test:${port}` })).status, 403);
+  } finally {
+    await close(server);
+  }
+  await assert.rejects(
+    startWeb(trainer, 0, { server: true, bindAddress: "0.0.0.0", hostNames: ["allowed.test"] }),
+    /HTTPS/,
+  );
+  await assert.rejects(
+    startWeb(trainer, 0, {
+      server: true,
+      bindAddress: "192.168.1.10",
+      hostNames: ["allowed.test"],
+      tls: { certPath: "нет-ключа" },
+    }),
+    /HTTPS/,
+  );
+});
+
+test("HTTPS даёт Secure cookie, проверяет схему Origin и принимает пароль", async () => {
+  const directory = tempDirectory();
+  const { cert, key } = selfSignedCertificate();
+  const certPath = join(directory, "cert.pem");
+  const keyPath = join(directory, "key.pem");
+  writeFileSync(certPath, cert);
+  writeFileSync(keyPath, key);
+  const trainer = entranceTrainer(directory);
+  assert.ok(trainer.createFirstAdministrator({ login: "admin", password: "adminpass1" }).ok);
+  const server = await startEntranceServer(trainer, ["127.0.0.1", "localhost"], { certPath, keyPath });
+  try {
+    const { port, address } = server.address() as AddressInfo;
+    assert.equal(address, "127.0.0.1");
+    const body = new URLSearchParams({ login: "admin", password: "adminpass1" }).toString();
+    const good = await rawRequest({
+      secure: true,
+      port,
+      path: "/login",
+      method: "POST",
+      host: `127.0.0.1:${port}`,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: `https://127.0.0.1:${port}`,
+      },
+      body,
+    });
+    assert.equal(good.status, 303);
+    const cookies = good.headers["set-cookie"];
+    const setCookie = Array.isArray(cookies) ? (cookies[0] ?? "") : (cookies ?? "");
+    assert.match(setCookie, /^entrance=/);
+    assert.equal(setCookie.includes("HttpOnly"), true);
+    assert.equal(setCookie.includes("SameSite=Lax"), true);
+    assert.equal(setCookie.includes("Path=/"), true);
+    assert.equal(setCookie.includes("Secure"), true);
+    const cookie = setCookie.split(";")[0] ?? "";
+    const home = await rawRequest({
+      secure: true,
+      port,
+      path: "/",
+      host: `127.0.0.1:${port}`,
+      headers: { cookie },
+    });
+    assert.equal(home.status, 200);
+
+    const wrongScheme = await rawRequest({
+      secure: true,
+      port,
+      path: "/login",
+      method: "POST",
+      host: `127.0.0.1:${port}`,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: `http://127.0.0.1:${port}`,
+      },
+      body,
+    });
+    assert.equal(wrongScheme.status, 403);
+    assert.equal(wrongScheme.headers["set-cookie"], undefined);
+    const foreignOrigin = await rawRequest({
+      secure: true,
+      port,
+      path: "/login",
+      method: "POST",
+      host: `127.0.0.1:${port}`,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: "https://evil.test",
+      },
+      body,
+    });
+    assert.equal(foreignOrigin.status, 403);
+    const foreignHost = await rawRequest({
+      secure: true,
+      port,
+      path: "/login",
+      method: "POST",
+      host: `evil.test:${port}`,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: `https://evil.test:${port}`,
+      },
+      body,
+    });
+    assert.equal(foreignHost.status, 403);
+
+    const missingOrigin = await rawRequest({
+      secure: true,
+      port,
+      path: "/login",
+      method: "POST",
+      host: `127.0.0.1:${port}`,
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+    });
+    assert.equal(missingOrigin.status, 303);
+    const missingCookie = missingOrigin.headers["set-cookie"];
+    assert.equal(
+      (Array.isArray(missingCookie) ? (missingCookie[0] ?? "") : (missingCookie ?? "")).includes("Secure"),
+      true,
+    );
   } finally {
     await close(server);
   }

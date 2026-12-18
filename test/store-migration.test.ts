@@ -302,7 +302,7 @@ test("v8 сохраняет снимки и историю, новые сесс�
   }
 
   const migrated = start(directory);
-  assert.equal(version(directory), 10);
+  assert.equal(version(directory), STORE_VERSION);
   assert.ok(existsSync(file + ".v8.bak"));
   assert.equal(migrated.readApprovedDossier(ids.caseId)?.filesUnknown, true);
   assert.equal(migrated.readSession(ids.sessionId)?.status, "open");

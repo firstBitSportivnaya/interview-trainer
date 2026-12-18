@@ -2641,3 +2641,165 @@ test("итог разбора остаётся на своей сессии, п�
   const after = trainer.readPreparationEntries(prepared.caseId, "аналитик", "владелец");
   assert.equal(after.find((entry) => entry.id === gapEntry.id)?.status, "closed");
 });
+
+function entranceProject(directory: string, model: ModelPort) {
+  const trainer = openTrainer(directory, model, undefined, { entrance: true });
+  opened.push(trainer);
+  assert.ok(trainer.createFirstAdministrator({ login: "admin", password: "adminpass1" }).ok);
+  const admin = { login: "admin", role: "администратор" as const, executorId: "владелец" };
+  assert.equal(trainer.saveKey({ ...keyDraft, actor: admin }).ok, true);
+  const keyId = trainer.listKeys(admin)[0]?.id;
+  assert.ok(keyId);
+  const leaderAccount = trainer.createAccount({
+    actor: admin,
+    login: "lead",
+    password: "leadpass1",
+    role: "руководитель",
+  });
+  assert.ok(leaderAccount.ok);
+  const leader = {
+    login: "lead",
+    role: "руководитель" as const,
+    executorId: leaderAccount.account.executorId,
+  };
+  const people = ["work1", "work2"].map((login) => {
+    const account = trainer.createAccount({
+      actor: admin,
+      login,
+      password: "workpass1",
+      role: "исполнитель",
+    });
+    assert.ok(account.ok);
+    return {
+      login,
+      role: "исполнитель" as const,
+      executorId: account.account.executorId,
+    };
+  });
+  const savedCase = trainer.saveCase({ customerName: "Север", title: "Два интервью", actor: leader });
+  assert.ok(savedCase.ok);
+  const caseId = savedCase.caseRecord.id;
+  const approved = trainer.approveDossier({
+    caseId,
+    material: "Склад принимает паллеты.",
+    serviceLayer: "Маржа подрядчика 12%.",
+    crib: "Спросить про сроки.",
+    actor: leader,
+  });
+  assert.ok(approved.ok);
+  for (const person of people) {
+    assert.ok(trainer.assignExecutor({ executorId: person.executorId, caseId, actor: leader }).ok);
+  }
+  return {
+    trainer,
+    admin,
+    leader,
+    first: people[0],
+    second: people[1],
+    keyId,
+    caseId,
+    dossierId: approved.dossier.id,
+  };
+}
+
+test("две сессии разных людей идут одновременно, отказ «подождите» гасит только свой ход", async () => {
+  const directory = tempDirectory();
+  let releaseFirst = (): void => {};
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let secondFinished = (): void => {};
+  const secondDone = new Promise<void>((resolve) => {
+    secondFinished = resolve;
+  });
+  const model: ModelPort = {
+    async *complete(call) {
+      const prompt = call.messages[0]?.text ?? "";
+      if (prompt.includes("Реплика первого")) {
+        await firstGate;
+        throw new ModelFailure("model", "busy");
+      }
+      if (prompt.includes("Реплика второго")) {
+        yield "Ответ второму";
+        secondFinished();
+        return;
+      }
+      yield "Речь персонажа";
+    },
+  };
+  const prepared = entranceProject(directory, model);
+  const { trainer, keyId, caseId, dossierId } = prepared;
+  const open = (person: typeof prepared.first) => {
+    const openedSession = trainer.openSession({
+      caseId,
+      dossierId,
+      side: "заказчик",
+      character: "заказчик",
+      role: "аналитик",
+      executorId: prepared.second.executorId,
+      keyId,
+      actor: person,
+    });
+    assert.ok(openedSession.ok);
+    assert.equal(openedSession.session.executorId, person.executorId);
+    return openedSession.session;
+  };
+  const firstSession = open(prepared.first);
+  assert.deepEqual(
+    trainer.openSession({
+      caseId,
+      dossierId,
+      side: "заказчик",
+      character: "заказчик",
+      role: "аналитик",
+      executorId: prepared.second.executorId,
+      keyId,
+      actor: prepared.first,
+    }),
+    { ok: false, reason: "open" },
+  );
+  const secondSession = open(prepared.second);
+  assert.notEqual(firstSession.id, secondSession.id);
+
+  const firstTurn = take(trainer.reply(firstSession.id, "Реплика первого", undefined, prepared.first));
+  const secondTurn = take(trainer.reply(secondSession.id, "Реплика второго", undefined, prepared.second));
+  await secondDone;
+  releaseFirst();
+  const [firstEvents, secondEvents] = await Promise.all([firstTurn, secondTurn]);
+  assert.equal(firstEvents[0]?.kind, "failure");
+  assert.equal(firstEvents[0]?.kind === "failure" ? firstEvents[0].detail : undefined, "busy");
+  assert.equal(
+    secondEvents.some((event) => event.kind === "failure"),
+    false,
+  );
+  assert.equal(
+    secondEvents.some((event) => event.kind === "speech" && event.text === "Ответ второму"),
+    true,
+  );
+
+  const firstTranscript = trainer.readTranscript(firstSession.id, prepared.first) ?? [];
+  assert.deepEqual(
+    firstTranscript.map((line) => [line.speaker, line.text]),
+    [["исполнитель", "Реплика первого"]],
+  );
+  const secondTranscript = trainer.readTranscript(secondSession.id, prepared.second) ?? [];
+  assert.deepEqual(
+    secondTranscript.map((line) => [line.speaker, line.text]),
+    [
+      ["исполнитель", "Реплика второго"],
+      ["персонаж", "Ответ второму"],
+    ],
+  );
+  assert.equal(
+    secondTranscript.some((line) => line.text.includes("Реплика первого")),
+    false,
+  );
+  assert.equal(
+    firstTranscript.some((line) => line.text.includes("Реплика второго")),
+    false,
+  );
+  assert.equal(
+    trainer.readTranscript(firstSession.id, prepared.second),
+    undefined,
+  );
+});

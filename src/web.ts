@@ -1,10 +1,14 @@
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 
 import { acceptProjectFile } from "./project-file.ts";
 
 import {
+  ACCOUNT_ERROR,
   APPROVE_ERROR,
   ASSIGNMENT_ERROR,
+  BOOTSTRAP_ERROR,
   CASE_ERROR,
   casePath,
   DELETE_ERROR,
@@ -19,11 +23,14 @@ import {
   PROXY_ERROR,
   ROLE_SESSION_ERROR,
   ROLE_TEXT_ERROR,
+  renderBootstrap,
   renderCase,
   renderCases,
   renderDraft,
   renderKeys,
+  renderLogin,
   renderOverview,
+  renderPeople,
   renderProfilePage,
   renderReviewIndex,
   renderRoles,
@@ -39,8 +46,10 @@ import {
 } from "./web-pages.ts";
 
 import {
+  type AccountRole,
   customerVoices,
   DRAFT_LIMIT,
+  type EntranceActor,
   OWNER_EXECUTOR_ID,
   type CaseRecord,
   type DossierLayerName,
@@ -56,6 +65,23 @@ const FORM_OVERHEAD = 512;
 export const TEXT_BODY_LIMIT = DRAFT_LIMIT * FORM_CHAR_BYTES + FORM_OVERHEAD;
 /** Файл клиента не кодируется как форма. Предел черновика к нему не применяется. */
 export const FILE_BODY_LIMIT = 64 * 1024 * 1024;
+
+/** Способ запуска установки. Решение ADR-0026: обычный запуск и режим входа. */
+export type InstallationMode = {
+  server?: boolean;
+  bindAddress?: string;
+  hostNames?: readonly string[];
+  tls?: { certPath?: string; keyPath?: string };
+};
+
+type ChannelConfig = {
+  entrance: boolean;
+  tls: boolean;
+  hostNames: readonly string[];
+  listenHost: string;
+};
+
+const LOGIN_REFUSED = "Неверный логин или пароль.";
 
 function characterLines(value: string): string[] {
   return value.split(/\r\n|\n|\r/);
@@ -76,8 +102,8 @@ function chosenLayer(value: string | null): DossierLayerName {
   return "material";
 }
 
-function draftLines(trainer: Trainer, caseId: string, paste?: DossierLayers): string {
-  const files = trainer.listSourceFiles(caseId);
+function draftLines(trainer: Trainer, caseId: string, paste?: DossierLayers, actor?: EntranceActor): string {
+  const files = trainer.listSourceFiles(caseId, actor);
   return (Object.entries(LAYER_LABEL) as [DossierLayerName, string][])
     .map(([layer, label]) => {
       const own = files.filter((file) => file.layer === layer);
@@ -99,19 +125,23 @@ async function streamDraft(
   trainer: Trainer,
   item: CaseRecord,
   paste: DossierLayers & { keyId: string },
+  actor?: EntranceActor,
 ): Promise<void> {
   response.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache",
   });
-  sse(response, "status", draftLines(trainer, item.id, paste));
+  sse(response, "status", draftLines(trainer, item.id, paste, actor));
   sse(response, "status", "Жду ответ модели.");
   try {
-    const drafted = await trainer.draftDossier({ caseId: item.id, ...paste }, (received) => {
+    const drafted = await trainer.draftDossier(
+      { caseId: item.id, ...paste, ...(actor ? { actor } : {}) },
+      (received) => {
       sse(response, "progress", `Ответ модели: ${received} знаков.`);
-    });
+      },
+    );
     if (!drafted.ok) {
-      const baseAddress = trainer.listKeys().find((key) => key.id === paste.keyId)?.baseAddress;
+      const baseAddress = trainer.listKeys(actor).find((key) => key.id === paste.keyId)?.baseAddress;
       sse(response, "failure", draftFailureText(drafted, baseAddress));
       response.end();
       return;
@@ -215,8 +245,9 @@ async function receiveProjectFile(
   caseId: string,
   raw: Buffer,
   contentType: string,
+  actor?: EntranceActor,
 ): Promise<void> {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     response.writeHead(404);
     response.end();
@@ -233,6 +264,7 @@ async function receiveProjectFile(
     name,
     bytes: Uint8Array.from(form.bytes),
     layer: form.fields.get("layer") ?? "",
+    ...(actor ? { actor } : {}),
   });
   if (!saved.ok) {
     redirect(response, `${casePath(item.id)}?fileError=${saved.reason}`);
@@ -408,6 +440,93 @@ function allowsFormPost(origin: string | string[] | undefined, port: number): bo
   );
 }
 
+function hostNameOf(value: string): string | undefined {
+  const text = value.trim().toLowerCase();
+  if (!text) {
+    return undefined;
+  }
+  if (text.startsWith("[")) {
+    const end = text.indexOf("]");
+    return end > 1 ? text.slice(1, end) : undefined;
+  }
+  const colon = text.lastIndexOf(":");
+  return colon >= 0 ? text.slice(0, colon) : text;
+}
+
+function allowedHostName(hostName: string | undefined, hostNames: readonly string[]): boolean {
+  if (!hostName) {
+    return false;
+  }
+  return hostNames.some((item) => {
+    const normalized = item.trim().toLowerCase();
+    if (!normalized) {
+      return false;
+    }
+    return normalized === hostName || hostNameOf(normalized) === hostName;
+  });
+}
+
+/** Режим входа: Host обязан совпадать со списком имён, заданным при запуске. */
+function allowsEntranceHost(host: string | string[] | undefined, hostNames: readonly string[]): boolean {
+  if (typeof host !== "string") {
+    return false;
+  }
+  return allowedHostName(hostNameOf(host), hostNames);
+}
+
+/** Свой Origin и запрос без Origin проходят. Схема Origin должна совпадать с сокетом. */
+function allowsEntranceFormPost(
+  origin: string | string[] | undefined,
+  hostNames: readonly string[],
+  tls: boolean,
+): boolean {
+  if (origin === undefined) {
+    return true;
+  }
+  if (Array.isArray(origin)) {
+    return false;
+  }
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  const expected = tls ? "https:" : "http:";
+  return url.protocol === expected && allowedHostName(hostNameOf(url.hostname), hostNames);
+}
+
+function isLoopbackHost(host: string | string[] | undefined): boolean {
+  if (typeof host !== "string") {
+    return false;
+  }
+  const name = hostNameOf(host);
+  return name === "127.0.0.1" || name === "localhost" || name === "::1";
+}
+
+function entranceToken(request: IncomingMessage): string | undefined {
+  const header = request.headers.cookie;
+  if (!header) {
+    return undefined;
+  }
+  for (const part of header.split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    if (name === "entrance") {
+      const value = rest.join("=").trim();
+      return value || undefined;
+    }
+  }
+  return undefined;
+}
+
+function entranceCookie(token: string, secure: boolean): string {
+  return `entrance=${token}; HttpOnly; SameSite=Lax; Path=/${secure ? "; Secure" : ""}`;
+}
+
+function clearedEntranceCookie(secure: boolean): string {
+  return `entrance=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure ? "; Secure" : ""}`;
+}
+
 /** Сегмент адреса. Битый процент — не найденная страница, а не сбой. */
 function decodeSegment(segment: string): string | undefined {
   try {
@@ -534,25 +653,26 @@ function refuse(request: IncomingMessage, response: ServerResponse, status: numb
   response.end();
 }
 
-function showOverview(trainer: Trainer, response: ServerResponse): void {
-  sendHtml(response, renderOverview(trainer));
+function showOverview(trainer: Trainer, response: ServerResponse, _url: URL, actor?: EntranceActor): void {
+  sendHtml(response, renderOverview(trainer, actor));
 }
 
-function showKeys(trainer: Trainer, response: ServerResponse, url: URL): void {
+function showKeys(trainer: Trainer, response: ServerResponse, url: URL, actor?: EntranceActor): void {
   sendHtml(
     response,
     renderKeys(
-      trainer.listKeys(),
-      trainer.proxyPreview(),
+      trainer.listKeys(actor),
+      trainer.proxyPreview(actor),
       knownKeyError(url.searchParams.get("error")),
       knownProxyError(url.searchParams.get("proxyError")),
       knownDeleteError(url.searchParams.get("deleteError")),
       knownDeleted(url.searchParams.get("deleted")),
+      actor,
     ),
   );
 }
 
-function showCases(trainer: Trainer, response: ServerResponse, url: URL): void {
+function showCases(trainer: Trainer, response: ServerResponse, url: URL, actor?: EntranceActor): void {
   sendHtml(
     response,
     renderCases(
@@ -560,15 +680,16 @@ function showCases(trainer: Trainer, response: ServerResponse, url: URL): void {
       knownCaseError(url.searchParams.get("error")),
       knownDeleteError(url.searchParams.get("deleteError")),
       knownDeleted(url.searchParams.get("deleted")),
+      actor,
     ),
   );
 }
 
-function showSessions(trainer: Trainer, response: ServerResponse): void {
-  sendHtml(response, renderSessionIndex(trainer));
+function showSessions(trainer: Trainer, response: ServerResponse, _url: URL, actor?: EntranceActor): void {
+  sendHtml(response, renderSessionIndex(trainer, actor));
 }
 
-function showRoles(trainer: Trainer, response: ServerResponse, url: URL): void {
+function showRoles(trainer: Trainer, response: ServerResponse, url: URL, actor?: EntranceActor): void {
   const saved = url.searchParams.get("roleSaved") === "1" ? "Текст роли сохранён." : undefined;
   sendHtml(
     response,
@@ -577,16 +698,17 @@ function showRoles(trainer: Trainer, response: ServerResponse, url: URL): void {
       knownRoleSessionError(url.searchParams.get("error")),
       knownRoleTextError(url.searchParams.get("textError")),
       saved,
+      actor,
     ),
   );
 }
 
-function showReviews(trainer: Trainer, response: ServerResponse): void {
-  sendHtml(response, renderReviewIndex(trainer));
+function showReviews(trainer: Trainer, response: ServerResponse, _url: URL, actor?: EntranceActor): void {
+  sendHtml(response, renderReviewIndex(trainer, actor));
 }
 
-function showProfile(trainer: Trainer, response: ServerResponse): void {
-  sendHtml(response, renderProfilePage(trainer));
+function showProfile(trainer: Trainer, response: ServerResponse, _url: URL, actor?: EntranceActor): void {
+  sendHtml(response, renderProfilePage(trainer, actor));
 }
 
 function showCase(
@@ -595,8 +717,9 @@ function showCase(
   response: ServerResponse,
   caseId: string,
   url: URL,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
@@ -614,6 +737,7 @@ function showCase(
       chosenLayer(url.searchParams.get("layer")),
       knownDeleteError(url.searchParams.get("deleteError")),
       knownDeleted(url.searchParams.get("deleted")),
+      actor,
     ),
   );
 }
@@ -624,13 +748,14 @@ function showSession(
   response: ServerResponse,
   sessionId: string,
   url: URL,
+  actor?: EntranceActor,
 ): void {
-  const open = trainer.readSession(sessionId);
+  const open = trainer.readSession(sessionId, actor);
   if (!open) {
     refuse(request, response, 404);
     return;
   }
-  const key = trainer.listKeys().find((item) => item.id === open.keyId);
+  const key = trainer.listKeys(actor).find((item) => item.id === open.keyId);
   const message = sessionFailureText(url.searchParams.get("error"), url.searchParams.get("detail"), key?.baseAddress);
   sendHtml(
     response,
@@ -639,56 +764,89 @@ function showSession(
       open,
       message,
       knownSpeechError(url.searchParams.get("speech"), url.searchParams.get("detail")),
+      actor,
     ),
   );
 }
 
-function saveProxyForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function saveProxyForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   const act = fields.get("act");
   if (act === "clear") {
-    const cleared = trainer.clearProxy();
+    const cleared = trainer.clearProxy(actor ? { actor } : undefined);
     redirect(response, cleared.ok ? "/keys" : `/keys?proxyError=${cleared.reason}`);
     return;
   }
-  const saved = trainer.saveProxy({ proxyUrl: fields.get("proxyUrl") ?? "" });
+  const saved = trainer.saveProxy({
+    proxyUrl: fields.get("proxyUrl") ?? "",
+    ...(actor ? { actor } : {}),
+  });
   redirect(response, saved.ok ? "/keys" : `/keys?proxyError=${saved.reason}`);
 }
 
-function saveKeyForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function saveKeyForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   const saved = trainer.saveKey({
     protocol: fields.get("protocol") ?? "",
     baseAddress: fields.get("baseAddress") ?? "",
     modelName: fields.get("modelName") ?? "",
     secret: fields.get("secret") ?? "",
+    ...(actor ? { actor } : {}),
   });
   redirect(response, saved.ok ? "/keys" : `/keys?error=${saved.reason}`);
 }
 
-function saveProfileForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function saveProfileForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   trainer.saveProfile({
     resume: fields.get("resume") ?? "",
     portfolio: fields.get("portfolio") ?? "",
     cases: fields.get("cases") ?? "",
+    ...(actor ? { actor } : {}),
   });
   redirect(response, "/profile");
 }
 
-function saveRoleTextForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function saveRoleTextForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   const saved = trainer.saveRoleText({
     role: fields.get("role") ?? "",
     text: fields.get("text") ?? "",
+    ...(actor ? { actor } : {}),
   });
   redirect(response, saved.ok ? "/roles?roleSaved=1" : `/roles?textError=${saved.reason}`);
 }
 
-function openRoleSessionForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function openRoleSessionForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   const opened = trainer.openRoleSession({
     role: fields.get("role") ?? "",
     configuration: fields.get("configuration") ?? "",
     knowledgeArea: fields.get("knowledgeArea") ?? "",
     mustAsk: characterLines(fields.get("mustAsk") ?? ""),
-    executorId: OWNER_EXECUTOR_ID,
+    executorId: actor ? actor.executorId : OWNER_EXECUTOR_ID,
     keyId: fields.get("keyId") ?? "",
+    ...(actor ? { actor } : {}),
   });
   redirect(
     response,
@@ -698,20 +856,32 @@ function openRoleSessionForm(trainer: Trainer, response: ServerResponse, fields:
   );
 }
 
-function saveCustomerForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function saveCustomerForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   const saved = trainer.saveCase({
     customerName: fields.get("customerName") ?? "",
     title: fields.get("title") ?? "",
     characters: characterLines(fields.get("characters") ?? ""),
+    ...(actor ? { actor } : {}),
   });
   redirect(response, saved.ok ? casePath(saved.caseRecord.id) : `/cases?error=${saved.reason}`);
 }
 
-function saveCaseForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function saveCaseForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   const saved = trainer.addCase({
     customerId: fields.get("customerId") ?? "",
     title: fields.get("title") ?? "",
     characters: characterLines(fields.get("characters") ?? ""),
+    ...(actor ? { actor } : {}),
   });
   redirect(response, saved.ok ? casePath(saved.caseRecord.id) : `/cases?error=${saved.reason}`);
 }
@@ -721,21 +891,37 @@ function confirmed(fields: URLSearchParams): boolean {
   return fields.get("confirm") === "1";
 }
 
-function deleteCustomerForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function deleteCustomerForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   if (!confirmed(fields)) {
     redirect(response, "/cases?deleteError=confirm");
     return;
   }
-  const deleted = trainer.deleteCustomer({ customerId: fields.get("customerId") ?? "" });
+  const deleted = trainer.deleteCustomer({
+    customerId: fields.get("customerId") ?? "",
+    ...(actor ? { actor } : {}),
+  });
   redirect(response, deleted.ok ? "/cases?deleted=customer" : `/cases?deleteError=${deleted.reason}`);
 }
 
-function deleteKeyForm(trainer: Trainer, response: ServerResponse, fields: URLSearchParams): void {
+function deleteKeyForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+): void {
   if (!confirmed(fields)) {
     redirect(response, "/keys?deleteError=confirm");
     return;
   }
-  const deleted = trainer.deleteKey({ keyId: fields.get("keyId") ?? "" });
+  const deleted = trainer.deleteKey({
+    keyId: fields.get("keyId") ?? "",
+    ...(actor ? { actor } : {}),
+  });
   if (!deleted.ok) {
     redirect(response, `/keys?deleteError=${deleted.reason}`);
     return;
@@ -749,15 +935,16 @@ function setPortfolioForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
   }
   const sent = fields.get("sent");
   if (sent === "1" || sent === "0") {
-    trainer.setPortfolioSent(item.id, sent === "1");
+    trainer.setPortfolioSent(item.id, sent === "1", actor);
   }
   redirect(response, casePath(item.id));
 }
@@ -768,8 +955,9 @@ function saveAssignmentForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
@@ -777,7 +965,11 @@ function saveAssignmentForm(
   const executorId = fields.get("executorId") ?? "";
   const act = fields.get("act");
   if (act === "assign") {
-    const assigned = trainer.assignExecutor({ executorId, caseId: item.id });
+    const assigned = trainer.assignExecutor({
+      executorId,
+      caseId: item.id,
+      ...(actor ? { actor } : {}),
+    });
     redirect(
       response,
       assigned.ok ? casePath(item.id) : `${casePath(item.id)}?assignmentError=${assigned.reason}`,
@@ -785,7 +977,11 @@ function saveAssignmentForm(
     return;
   }
   if (act === "revoke") {
-    const revoked = trainer.revokeAssignment({ executorId, caseId: item.id });
+    const revoked = trainer.revokeAssignment({
+      executorId,
+      caseId: item.id,
+      ...(actor ? { actor } : {}),
+    });
     redirect(
       response,
       revoked.ok ? casePath(item.id) : `${casePath(item.id)}?assignmentError=${revoked.reason}`,
@@ -801,20 +997,22 @@ function savePreparationForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
   }
-  const entry = trainer.readPreparationEntry((fields.get("entryId") ?? "").trim());
+  const entry = trainer.readPreparationEntry((fields.get("entryId") ?? "").trim(), actor);
   const act = fields.get("act");
-  if (entry && entry.caseId === item.id && entry.executorId === "владелец") {
+  const expectedExecutor = actor ? actor.executorId : "владелец";
+  if (entry && entry.caseId === item.id && entry.executorId === expectedExecutor) {
     if (act === "dismiss") {
-      trainer.dismissPreparation(entry.id);
+      trainer.dismissPreparation(entry.id, actor);
     }
     if (act === "accept") {
-      trainer.acceptProposal(entry.id);
+      trainer.acceptProposal(entry.id, actor);
     }
   }
   redirect(response, casePath(item.id));
@@ -826,8 +1024,9 @@ function deleteCaseForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
@@ -836,7 +1035,7 @@ function deleteCaseForm(
     redirect(response, `${casePath(item.id)}?deleteError=confirm`);
     return;
   }
-  const deleted = trainer.deleteCase({ caseId: item.id });
+  const deleted = trainer.deleteCase({ caseId: item.id, ...(actor ? { actor } : {}) });
   if (deleted.ok) {
     redirect(response, "/cases?deleted=project");
     return;
@@ -855,8 +1054,9 @@ function deleteFileForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
@@ -866,11 +1066,11 @@ function deleteFileForm(
     return;
   }
   const fileId = fields.get("fileId") ?? "";
-  if (!trainer.listSourceFiles(item.id).some((file) => file.id === fileId)) {
+  if (!trainer.listSourceFiles(item.id, actor).some((file) => file.id === fileId)) {
     redirect(response, `${casePath(item.id)}?deleteError=missing`);
     return;
   }
-  const deleted = trainer.deleteSourceFile({ fileId });
+  const deleted = trainer.deleteSourceFile({ fileId, ...(actor ? { actor } : {}) });
   redirect(
     response,
     deleted.ok ? `${casePath(item.id)}?deleted=file` : `${casePath(item.id)}?deleteError=${deleted.reason}`,
@@ -883,8 +1083,9 @@ function deleteDossierForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
@@ -894,11 +1095,11 @@ function deleteDossierForm(
     return;
   }
   const dossierId = fields.get("dossierId") ?? "";
-  if (!trainer.listDossiers(item.id).some((dossier) => dossier.id === dossierId)) {
+  if (!trainer.listDossiers(item.id, actor).some((dossier) => dossier.id === dossierId)) {
     redirect(response, `${casePath(item.id)}?deleteError=missing`);
     return;
   }
-  const deleted = trainer.deleteDossier({ dossierId });
+  const deleted = trainer.deleteDossier({ dossierId, ...(actor ? { actor } : {}) });
   redirect(
     response,
     deleted.ok ? `${casePath(item.id)}?deleted=dossier` : `${casePath(item.id)}?deleteError=${deleted.reason}`,
@@ -911,21 +1112,22 @@ async function draftDossierForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): Promise<void> {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
   }
   const paste = { ...layersFrom(fields), keyId: fields.get("keyId") ?? "" };
   if (wantsStream(request.headers.accept)) {
-    await streamDraft(response, trainer, item, paste);
+    await streamDraft(response, trainer, item, paste, actor);
     return;
   }
-  const drafted = await trainer.draftDossier({ caseId: item.id, ...paste });
+  const drafted = await trainer.draftDossier({ caseId: item.id, ...paste, ...(actor ? { actor } : {}) });
   if (!drafted.ok) {
-    const baseAddress = trainer.listKeys().find((key) => key.id === paste.keyId)?.baseAddress;
-    sendHtml(response, renderCase(trainer, item, draftFailureText(drafted, baseAddress), paste));
+    const baseAddress = trainer.listKeys(actor).find((key) => key.id === paste.keyId)?.baseAddress;
+    sendHtml(response, renderCase(trainer, item, draftFailureText(drafted, baseAddress), paste, undefined, undefined, undefined, "material", undefined, undefined, actor));
     return;
   }
   sendHtml(response, renderDraft(item, drafted.draft));
@@ -937,8 +1139,9 @@ function approveDossierForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
+  const item = trainer.readCase(caseId, actor);
   if (!item) {
     refuse(request, response, 404);
     return;
@@ -948,7 +1151,8 @@ function approveDossierForm(
   const approved = trainer.approveDossier({
     caseId: item.id,
     ...layers,
-    filesRevision: filesRevision ?? (trainer.listSourceFiles(item.id).length ? "" : undefined),
+    filesRevision: filesRevision ?? (trainer.listSourceFiles(item.id, actor).length ? "" : undefined),
+    ...(actor ? { actor } : {}),
   });
   if (!approved.ok) {
     if (approved.reason === "missing") {
@@ -957,7 +1161,7 @@ function approveDossierForm(
     }
     if (approved.reason === "filesChanged") {
       const message = "Файлы проекта изменились. Правки сохранены в полях ниже. Соберите черновик заново и проверьте его перед утверждением.";
-      sendHtml(response, renderCase(trainer, item, message, { ...layers, keyId: "" }));
+      sendHtml(response, renderCase(trainer, item, message, { ...layers, keyId: "" }, undefined, undefined, undefined, "material", undefined, undefined, actor));
       return;
     }
     sendHtml(response, renderDraft(item, { ...layers, filesRevision }, APPROVE_ERROR[approved.reason]));
@@ -972,9 +1176,10 @@ function openSessionForm(
   response: ServerResponse,
   caseId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): void {
-  const item = trainer.readCase(caseId);
-  const dossier = item ? trainer.readApprovedDossier(item.id) : undefined;
+  const item = trainer.readCase(caseId, actor);
+  const dossier = item ? trainer.readApprovedDossier(item.id, actor) : undefined;
   if (!item || !dossier) {
     refuse(request, response, 404);
     return;
@@ -996,8 +1201,9 @@ function openSessionForm(
     side,
     character,
     role: fields.get("role") ?? "",
-    executorId: OWNER_EXECUTOR_ID,
+    executorId: actor ? actor.executorId : OWNER_EXECUTOR_ID,
     keyId: fields.get("keyId") ?? "",
+    ...(actor ? { actor } : {}),
   });
   redirect(response, opened.ok ? `/sessions/${encodeURIComponent(opened.session.id)}` : `${casePath(item.id)}?sessionError=${opened.reason}`);
 }
@@ -1007,13 +1213,15 @@ async function startOpeningQuestion(
   request: IncomingMessage,
   response: ServerResponse,
   sessionId: string,
+  _fields: URLSearchParams,
+  actor?: EntranceActor,
 ): Promise<void> {
-  const open = trainer.readSession(sessionId);
+  const open = trainer.readSession(sessionId, actor);
   if (!open) {
     refuse(request, response, 404);
     return;
   }
-  await speak(request, response, (signal) => trainer.openingQuestion(open.id, signal));
+  await speak(request, response, (signal) => trainer.openingQuestion(open.id, signal, actor));
 }
 
 async function finishSessionForm(
@@ -1021,13 +1229,15 @@ async function finishSessionForm(
   request: IncomingMessage,
   response: ServerResponse,
   sessionId: string,
+  _fields: URLSearchParams,
+  actor?: EntranceActor,
 ): Promise<void> {
-  const current = trainer.readSession(sessionId);
+  const current = trainer.readSession(sessionId, actor);
   if (!current) {
     refuse(request, response, 404);
     return;
   }
-  const finished = await trainer.finishSession(current.id);
+  const finished = await trainer.finishSession(current.id, actor);
   const detail = !finished.ok && finished.reason === "model" && finished.detail ? `&detail=${finished.detail}` : "";
   redirect(
     response,
@@ -1043,20 +1253,21 @@ async function replyForm(
   response: ServerResponse,
   sessionId: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ): Promise<void> {
-  const open = trainer.readSession(sessionId);
+  const open = trainer.readSession(sessionId, actor);
   if (!open) {
     refuse(request, response, 404);
     return;
   }
   const line = fields.get("line") ?? "";
   if (wantsStream(request.headers.accept)) {
-    await speak(request, response, (signal) => trainer.reply(open.id, line, signal));
+    await speak(request, response, (signal) => trainer.reply(open.id, line, signal, actor));
     return;
   }
   let failureReason: "timeout" | "model" | "missing" | "secret" | undefined;
   let failureDetail: string | undefined;
-  for await (const event of trainer.reply(open.id, line)) {
+  for await (const event of trainer.reply(open.id, line, undefined, actor)) {
     if (event.kind === "failure") {
       failureReason = event.reason;
       failureDetail = event.detail;
@@ -1068,7 +1279,146 @@ async function replyForm(
   redirect(response, `/sessions/${encodeURIComponent(open.id)}${query}`);
 }
 
-type PageHandler = (trainer: Trainer, response: ServerResponse, url: URL) => void;
+function knownAccountError(reason: string | null): string | undefined {
+  return reason !== null && Object.hasOwn(ACCOUNT_ERROR, reason)
+    ? ACCOUNT_ERROR[reason as keyof typeof ACCOUNT_ERROR]
+    : undefined;
+}
+
+function knownBootstrapError(reason: string | null): string | undefined {
+  return reason !== null && Object.hasOwn(BOOTSTRAP_ERROR, reason)
+    ? BOOTSTRAP_ERROR[reason as keyof typeof BOOTSTRAP_ERROR]
+    : undefined;
+}
+
+function showPeople(
+  trainer: Trainer,
+  response: ServerResponse,
+  url: URL,
+  actor: EntranceActor,
+): void {
+  sendHtml(
+    response,
+    renderPeople(trainer.listAccounts(actor), actor, knownAccountError(url.searchParams.get("error")) ?? knownBootstrapError(url.searchParams.get("error"))),
+  );
+}
+
+function redirectPeople(response: ServerResponse, reason?: string): void {
+  redirect(response, reason ? `/people?error=${reason}` : "/people");
+}
+
+function savePersonForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor: EntranceActor,
+): void {
+  const created = trainer.createAccount({
+    actor,
+    login: fields.get("login") ?? "",
+    password: fields.get("password") ?? "",
+    role: fields.get("role") ?? "",
+  });
+  redirectPeople(response, created.ok ? undefined : created.reason);
+}
+
+function changePasswordForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor: EntranceActor,
+): void {
+  const changed = trainer.changePassword({
+    actor,
+    login: fields.get("login") ?? "",
+    password: fields.get("password") ?? "",
+  });
+  redirectPeople(response, changed.ok ? undefined : changed.reason);
+}
+
+function disableAccountForm(
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor: EntranceActor,
+): void {
+  const disabled = trainer.disableAccount({ actor, login: fields.get("login") ?? "" });
+  redirectPeople(response, disabled.ok ? undefined : disabled.reason);
+}
+
+function showLogin(response: ServerResponse): void {
+  sendHtml(response, renderLogin());
+}
+
+async function handleLogin(
+  request: IncomingMessage,
+  response: ServerResponse,
+  trainer: Trainer,
+  config: ChannelConfig,
+): Promise<void> {
+  let raw: Buffer;
+  try {
+    raw = await readRawBody(request, KEY_BODY_LIMIT);
+  } catch {
+    response.writeHead(413);
+    response.end();
+    return;
+  }
+  const fields = new URLSearchParams(raw.toString("utf8"));
+  const opened = trainer.openEntrance({
+    login: fields.get("login") ?? "",
+    password: fields.get("password") ?? "",
+  });
+  if (!opened.ok) {
+    sendHtml(response, renderLogin(LOGIN_REFUSED), 401);
+    return;
+  }
+  response.writeHead(303, {
+    location: "/",
+    "set-cookie": entranceCookie(opened.token, config.tls),
+  });
+  response.end();
+}
+
+function showBootstrap(request: IncomingMessage, response: ServerResponse, trainer: Trainer): void {
+  if (!isLoopbackHost(request.headers.host) || trainer.hasActingAdministrator()) {
+    refuse(request, response, 403);
+    return;
+  }
+  sendHtml(response, renderBootstrap());
+}
+
+async function handleBootstrap(
+  request: IncomingMessage,
+  response: ServerResponse,
+  trainer: Trainer,
+): Promise<void> {
+  if (!isLoopbackHost(request.headers.host) || trainer.hasActingAdministrator()) {
+    refuse(request, response, 403);
+    return;
+  }
+  let raw: Buffer;
+  try {
+    raw = await readRawBody(request, KEY_BODY_LIMIT);
+  } catch {
+    response.writeHead(413);
+    response.end();
+    return;
+  }
+  const fields = new URLSearchParams(raw.toString("utf8"));
+  const created = trainer.createFirstAdministrator({
+    login: fields.get("login") ?? "",
+    password: fields.get("password") ?? "",
+  });
+  if (!created.ok) {
+    sendHtml(response, renderBootstrap(BOOTSTRAP_ERROR[created.reason]), 400);
+    return;
+  }
+  response.writeHead(303, { location: "/login" });
+  response.end();
+}
+
+type PageHandler = (trainer: Trainer, response: ServerResponse, url: URL, actor?: EntranceActor) => void;
 
 const pages = new Map<string, PageHandler>([
   ["/", showOverview],
@@ -1080,23 +1430,41 @@ const pages = new Map<string, PageHandler>([
   ["/profile", showProfile],
 ]);
 
-function handleGet(trainer: Trainer, request: IncomingMessage, response: ServerResponse, url: URL): void {
+function handleGet(
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  actor: EntranceActor | undefined,
+  config: ChannelConfig,
+): void {
+  if (config.entrance && url.pathname === "/people") {
+    if (!actor || actor.role !== "администратор") {
+      return refuse(request, response, 403);
+    }
+    return showPeople(trainer, response, url, actor);
+  }
   const page = pages.get(url.pathname);
   if (page) {
-    return page(trainer, response, url);
+    return page(trainer, response, url, actor);
   }
   const target = caseTarget(url.pathname);
   if (target && target.action === undefined) {
-    return showCase(trainer, request, response, target.id, url);
+    return showCase(trainer, request, response, target.id, url, actor);
   }
   const session = sessionTarget(url.pathname);
   if (session && session.action === undefined) {
-    return showSession(trainer, request, response, session.id, url);
+    return showSession(trainer, request, response, session.id, url, actor);
   }
   refuse(request, response, 404);
 }
 
-type FormHandler = (trainer: Trainer, response: ServerResponse, fields: URLSearchParams) => void;
+type FormHandler = (
+  trainer: Trainer,
+  response: ServerResponse,
+  fields: URLSearchParams,
+  actor?: EntranceActor,
+) => void;
 
 const forms = new Map<string, FormHandler>([
   ["/proxy", saveProxyForm],
@@ -1116,6 +1484,7 @@ type ScopedFormHandler = (
   response: ServerResponse,
   id: string,
   fields: URLSearchParams,
+  actor?: EntranceActor,
 ) => void | Promise<void>;
 
 const caseForms: Record<Exclude<CaseAction, "file">, ScopedFormHandler> = {
@@ -1136,17 +1505,76 @@ const sessionForms: Record<SessionAction, ScopedFormHandler> = {
   ask: replyForm,
 };
 
+const ALL_ACCOUNT_ROLES: readonly AccountRole[] = ["администратор", "руководитель", "исполнитель"];
+const ADMIN_ONLY: readonly AccountRole[] = ["администратор"];
+const LEADER_ONLY: readonly AccountRole[] = ["руководитель"];
+
+function postAllowedRoles(pathname: string, target: ReturnType<typeof caseTarget>): readonly AccountRole[] | undefined {
+  if (
+    pathname === "/proxy" ||
+    pathname === "/keys" ||
+    pathname === "/keys/delete" ||
+    pathname === "/roles" ||
+    pathname === "/people" ||
+    pathname === "/people/password" ||
+    pathname === "/people/disable"
+  ) {
+    return ADMIN_ONLY;
+  }
+  if (pathname === "/profile" || pathname === "/sessions/role") {
+    return ALL_ACCOUNT_ROLES;
+  }
+  if (pathname === "/customers" || pathname === "/customers/delete" || pathname === "/cases") {
+    return LEADER_ONLY;
+  }
+  if (target?.action) {
+    if (
+      target.action === "portfolio" ||
+      target.action === "assignment" ||
+      target.action === "draft" ||
+      target.action === "approve" ||
+      target.action === "delete" ||
+      target.action === "file" ||
+      target.action === "file-delete" ||
+      target.action === "dossier-delete"
+    ) {
+      return LEADER_ONLY;
+    }
+    if (target.action === "preparation" || target.action === "session") {
+      return ALL_ACCOUNT_ROLES;
+    }
+    return undefined;
+  }
+  const session = sessionTarget(pathname);
+  if (session?.action) {
+    return ALL_ACCOUNT_ROLES;
+  }
+  return undefined;
+}
+
 async function handlePost(
   trainer: Trainer,
   request: IncomingMessage,
   response: ServerResponse,
   pathname: string,
+  actor: EntranceActor | undefined,
+  config: ChannelConfig,
 ): Promise<void> {
   const target = caseTarget(pathname);
+  if (config.entrance) {
+    const allowed = postAllowedRoles(pathname, target);
+    if (!allowed || !actor || !allowed.includes(actor.role)) {
+      return refuse(request, response, 403);
+    }
+  }
   const limit =
     target?.action === "file"
       ? FILE_BODY_LIMIT
-      : pathname === "/keys" || pathname === "/keys/delete"
+      : pathname === "/keys" ||
+          pathname === "/keys/delete" ||
+          pathname === "/people" ||
+          pathname === "/people/password" ||
+          pathname === "/people/disable"
         ? KEY_BODY_LIMIT
         : TEXT_BODY_LIMIT;
   let raw: Buffer;
@@ -1163,53 +1591,155 @@ async function handlePost(
   }
 
   if (target?.action === "file") {
-    return receiveProjectFile(trainer, response, target.id, raw, request.headers["content-type"] ?? "");
+    return receiveProjectFile(trainer, response, target.id, raw, request.headers["content-type"] ?? "", actor);
   }
   const fields = new URLSearchParams(raw.toString("utf8"));
 
+  if (config.entrance && actor) {
+    if (pathname === "/people") {
+      return savePersonForm(trainer, response, fields, actor);
+    }
+    if (pathname === "/people/password") {
+      return changePasswordForm(trainer, response, fields, actor);
+    }
+    if (pathname === "/people/disable") {
+      return disableAccountForm(trainer, response, fields, actor);
+    }
+  }
   const form = forms.get(pathname);
   if (form) {
-    return form(trainer, response, fields);
+    return form(trainer, response, fields, actor);
   }
   if (target?.action) {
-    return caseForms[target.action](trainer, request, response, target.id, fields);
+    return caseForms[target.action](trainer, request, response, target.id, fields, actor);
   }
   const session = sessionTarget(pathname);
   if (session?.action) {
-    return sessionForms[session.action](trainer, request, response, session.id, fields);
+    return sessionForms[session.action](trainer, request, response, session.id, fields, actor);
   }
   refuse(request, response, 404);
 }
 
 /** Проверяет адрес установки и направляет запрос на страницу или действие формы. */
-async function handle(server: Server, trainer: Trainer, request: IncomingMessage, response: ServerResponse): Promise<void> {
+async function handle(
+  server: Server,
+  trainer: Trainer,
+  request: IncomingMessage,
+  response: ServerResponse,
+  config: ChannelConfig,
+): Promise<void> {
   const address = server.address();
   const listenPort = address && typeof address === "object" ? address.port : undefined;
-  if (listenPort === undefined || !allowsHost(request.headers.host, listenPort)) {
+  if (listenPort === undefined) {
     return refuse(request, response, 403);
   }
+  if (!config.entrance) {
+    if (!allowsHost(request.headers.host, listenPort)) {
+      return refuse(request, response, 403);
+    }
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (request.method === "GET") {
+      return handleGet(trainer, request, response, url, undefined, config);
+    }
+    if (request.method !== "POST") {
+      return refuse(request, response, 404);
+    }
+    if (!allowsFormPost(request.headers.origin, listenPort)) {
+      return refuse(request, response, 403);
+    }
+    return handlePost(trainer, request, response, url.pathname, undefined, config);
+  }
 
-  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  if (!allowsEntranceHost(request.headers.host, config.hostNames)) {
+    return refuse(request, response, 403);
+  }
+  if (request.method === "POST" && !allowsEntranceFormPost(request.headers.origin, config.hostNames, config.tls)) {
+    return refuse(request, response, 403);
+  }
+  const url = new URL(request.url ?? "/", config.tls ? "https://127.0.0.1" : "http://127.0.0.1");
+
+  if (url.pathname === "/login") {
+    if (request.method === "GET") {
+      return showLogin(response);
+    }
+    if (request.method === "POST") {
+      return handleLogin(request, response, trainer, config);
+    }
+    return refuse(request, response, 404);
+  }
+  if (url.pathname === "/bootstrap") {
+    if (!isLoopbackHost(request.headers.host)) {
+      return refuse(request, response, 403);
+    }
+    if (request.method === "GET") {
+      return showBootstrap(request, response, trainer);
+    }
+    if (request.method === "POST") {
+      return handleBootstrap(request, response, trainer);
+    }
+    return refuse(request, response, 404);
+  }
+
+  const token = entranceToken(request);
+  const actor = token ? trainer.resumeEntrance(token) : undefined;
+  if (!actor) {
+    return refuse(request, response, 401);
+  }
+  if (url.pathname === "/logout") {
+    if (request.method !== "POST" && request.method !== "GET") {
+      return refuse(request, response, 404);
+    }
+    if (token) {
+      trainer.endEntrance(token);
+    }
+    response.writeHead(303, {
+      location: "/login",
+      "set-cookie": clearedEntranceCookie(config.tls),
+    });
+    response.end();
+    return;
+  }
   if (request.method === "GET") {
-    return handleGet(trainer, request, response, url);
+    return handleGet(trainer, request, response, url, actor, config);
   }
   if (request.method !== "POST") {
     return refuse(request, response, 404);
   }
-  if (!allowsFormPost(request.headers.origin, listenPort)) {
-    return refuse(request, response, 403);
-  }
-  return handlePost(trainer, request, response, url.pathname);
+  return handlePost(trainer, request, response, url.pathname, actor, config);
 }
 
 /**
  * Веб-адаптер ядра.
- * Слушает только 127.0.0.1 и не проверяет пароль: дверь — учётная запись машины.
+ * Обычный запуск слушает только 127.0.0.1 и не проверяет пароль.
+ * Режим входа проверяет субъекта и принимает Host и Origin только из списка имён.
  * Открывает сессию стороны заказчика и отдаёт речь модели потоком.
  */
-export function startWeb(trainer: Trainer, port = 0): Promise<Server> {
-  const server = createServer((request, response) => {
-    handle(server, trainer, request, response).catch(() => {
+export function startWeb(trainer: Trainer, port = 0, mode?: InstallationMode): Promise<Server> {
+  return listen(trainer, port, mode);
+}
+
+/** Слушает сокет. Отказ до listen — отказ обещания, а не синхронный бросок. */
+async function listen(trainer: Trainer, port: number, mode?: InstallationMode): Promise<Server> {
+  const entrance = mode !== undefined && mode.server !== false;
+  const bindAddress = entrance ? (mode?.bindAddress?.trim() || "127.0.0.1") : "127.0.0.1";
+  const certPath = entrance ? (mode?.tls?.certPath?.trim() || undefined) : undefined;
+  const keyPath = entrance ? (mode?.tls?.keyPath?.trim() || undefined) : undefined;
+  const hasTls = Boolean(certPath && keyPath);
+  const loopback = bindAddress === "127.0.0.1" || bindAddress === "::1" || bindAddress === "localhost";
+  if (entrance && !loopback && !hasTls) {
+    throw new Error("Режим входа слушает не этот компьютер только по HTTPS: задайте сертификат и ключ канала.");
+  }
+  const hostNames = entrance
+    ? mode?.hostNames && mode.hostNames.length > 0
+      ? mode.hostNames
+      : loopback
+        ? ["127.0.0.1", "localhost"]
+        : []
+    : [];
+  const config: ChannelConfig = { entrance, tls: hasTls, hostNames, listenHost: bindAddress };
+  let server: Server;
+  const handler = (request: IncomingMessage, response: ServerResponse): void => {
+    handle(server, trainer, request, response, config).catch(() => {
       if (response.headersSent || response.writableEnded) {
         response.destroy();
         return;
@@ -1217,10 +1747,17 @@ export function startWeb(trainer: Trainer, port = 0): Promise<Server> {
       response.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
       response.end("Не удалось записать.");
     });
-  });
+  };
+  if (hasTls) {
+    const cert = readFileSync(certPath!);
+    const key = readFileSync(keyPath!);
+    server = createHttpsServer({ cert, key }, handler);
+  } else {
+    server = createServer(handler);
+  }
 
-  return new Promise((resolve, reject) => {
+  return await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve(server));
+    server.listen(port, bindAddress, () => resolve(server));
   });
 }

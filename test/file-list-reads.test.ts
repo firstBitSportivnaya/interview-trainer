@@ -283,7 +283,7 @@ test("шаг 10 заполняет text_units длиной строки и со�
 
   const { trainer: migrated } = start(directory);
   assert.equal(version(directory), STORE_VERSION);
-  assert.equal(STORE_VERSION, 10);
+  assert.equal(STORE_VERSION, 11);
   assert.equal(text.length, 3);
   assert.equal(migrated.listSourceFiles(caseId)[0]?.textUnits, 3);
   const full = migrated.readSourceFiles(caseId);
