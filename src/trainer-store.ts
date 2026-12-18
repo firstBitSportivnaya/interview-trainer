@@ -1,19 +1,32 @@
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   constants,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
 import { isSealedSecret, openSecret, sealSecret } from "./os-secret.ts";
-import { isProtocol, OWNER_EXECUTOR_ID, PERFORMER_ROLES, type Protocol, SIDES } from "./trainer-domain.ts";
+import {
+  ACCOUNT_ROLES,
+  ACCOUNT_STATES,
+  isProtocol,
+  OWNER_EXECUTOR_ID,
+  PERFORMER_ROLES,
+  type Protocol,
+  SIDES,
+} from "./trainer-domain.ts";
 
 export type StoredKey = {
   id: string;
@@ -31,7 +44,7 @@ const LEGACY_KEYS = "keys.json";
 const LEGACY_STAGING = "keys.json.migrating";
 const STORE_FILE = "store.sqlite";
 /** Текущая версия формы хранилища. Растёт вместе с шагом в списке `STORE_MIGRATIONS`. */
-export const STORE_VERSION = 10;
+export const STORE_VERSION = 11;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
 const SQLITE_NOTADB = 26;
 
@@ -76,6 +89,28 @@ function roleTablesSql(roles: string): string {
 
     CREATE INDEX IF NOT EXISTS role_preparation_entries_key
       ON role_preparation_entries(role, executor_id, configuration, knowledge_area);
+  `;
+}
+
+/** Учётные записи и входы режима входа. Сверки пароля и знака входа на страницу не отдаются. */
+function accountTablesSql(): string {
+  return `
+    CREATE TABLE IF NOT EXISTS accounts (
+      login TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK (role IN (${sqlTextList(ACCOUNT_ROLES)})),
+      state TEXT NOT NULL CHECK (state IN (${sqlTextList(ACCOUNT_STATES)})),
+      secret_verifier TEXT NOT NULL,
+      executor_id TEXT NOT NULL UNIQUE
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS entrances (
+      account_login TEXT NOT NULL REFERENCES accounts(login),
+      token_verifier TEXT PRIMARY KEY,
+      ended TEXT
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS entrances_account
+      ON entrances(account_login);
   `;
 }
 
@@ -170,6 +205,8 @@ function schemaSql(): string {
       name TEXT PRIMARY KEY,
       value TEXT NOT NULL
     ) STRICT;
+
+    ${accountTablesSql()}
 
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
@@ -663,6 +700,12 @@ const STORE_MIGRATIONS: readonly StoreMigration[] = [
       }
     },
   },
+  {
+    version: 11,
+    apply(database) {
+      database.exec(accountTablesSql());
+    },
+  },
 ];
 
 /**
@@ -1015,15 +1058,249 @@ export function readStoredKey(row: Row, file: string): StoredKey {
   };
 }
 
-export function openTrainerStore(directory: string) {
+const HELD_STORE_LOCKS = new Set<string>();
+
+/** Живой процесс по номеру. Чужой EPERM значит, что процесс есть, но не наш. */
+function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    return code !== "ESRCH";
+  }
+}
+
+function lockBody(): string {
+  return `${process.pid}\n${randomBytes(16).toString("hex")}`;
+}
+
+function lockPid(content: string): number | undefined {
+  const pid = Number.parseInt(content, 10);
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+/** Живой номер в файле блокировки. Нечитаемый файл не забираем. Повторно использованный номер от мёртвого владельца не отличаем. */
+function lockHeld(lockFile: string): boolean {
+  if (!existsSync(lockFile)) {
+    return false;
+  }
+  let content = "";
+  try {
+    content = readFileSync(lockFile, "utf8");
+  } catch {
+    return true;
+  }
+  const pid = lockPid(content);
+  return pid === undefined || processAlive(pid);
+}
+
+function claimLockFile(lockFile: string, body: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(lockFile, "wx", 0o600);
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (code === "EEXIST") {
+      return false;
+    }
+    throw error;
+  }
+  let written = false;
+  try {
+    writeFileSync(fd, body);
+    written = true;
+  } finally {
+    try {
+      closeSync(fd);
+    } finally {
+      if (!written) {
+        try {
+          unlinkSync(lockFile);
+        } catch {
+          // Пустой файл этой попытки не должен остаться занятым навсегда.
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/** Убирает мёртвую блокировку переименованием, чтобы не стереть файл, который успел создать другой процесс. */
+function releaseDeadLock(lockFile: string): boolean {
+  if (!existsSync(lockFile)) {
+    return true;
+  }
+  let seen = "";
+  try {
+    seen = readFileSync(lockFile, "utf8");
+  } catch {
+    return false;
+  }
+  const pid = lockPid(seen);
+  if (pid === undefined || processAlive(pid)) {
+    return false;
+  }
+  const parked = `${lockFile}.${randomBytes(8).toString("hex")}`;
+  try {
+    renameSync(lockFile, parked);
+  } catch {
+    return false;
+  }
+  let moved = "";
+  try {
+    moved = readFileSync(parked, "utf8");
+  } catch {
+    return false;
+  }
+  if (moved !== seen) {
+    try {
+      if (!existsSync(lockFile)) {
+        renameSync(parked, lockFile);
+      }
+    } catch {
+      // Чужой файл не удаляем.
+    }
+    return false;
+  }
+  try {
+    unlinkSync(parked);
+  } catch {
+    // Имя блокировки уже свободно.
+  }
+  return true;
+}
+
+function releaseOwnedLock(lockFile: string, body: string): void {
+  try {
+    if (readFileSync(lockFile, "utf8") !== body) {
+      return;
+    }
+    unlinkSync(lockFile);
+  } catch (error) {
+    if (!isMissingFile(error)) {
+      // Сбой снятия файла блокировки не должен скрывать закрытие хранилища.
+    }
+  }
+}
+
+function ordinaryLockDirectory(databaseFile: string): string {
+  return `${resolve(databaseFile)}.ordinary`;
+}
+
+/** Живое обычное открытие. Мёртвые файлы снимаются, чтобы не держать хранилище после остановки. */
+function ordinaryLockHeld(databaseFile: string): boolean {
+  const directory = ordinaryLockDirectory(databaseFile);
+  if (!existsSync(directory)) {
+    return false;
+  }
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return true;
+  }
+  let held = false;
+  for (const name of names) {
+    const lockFile = join(directory, name);
+    if (lockHeld(lockFile)) {
+      held = true;
+      continue;
+    }
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      held = true;
+    }
+  }
+  return held;
+}
+
+/**
+ * Исключительная блокировка хранилища на процесс режима входа.
+ * Файл создаётся с флагом wx, чтобы два процесса не прошли проверку оба.
+ * Снятие удаляет только свой текст. Мёртвый номер можно забрать.
+ * Набор в памяти ловит второй запуск в том же процессе ещё до чтения файла.
+ */
+function acquireStoreLock(databaseFile: string): () => void {
+  const absolute = resolve(databaseFile);
+  if (HELD_STORE_LOCKS.has(absolute) || ordinaryLockHeld(absolute)) {
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  const lockFile = `${absolute}.lock`;
+  const body = lockBody();
+  if (!claimLockFile(lockFile, body) && (!releaseDeadLock(lockFile) || !claimLockFile(lockFile, body))) {
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  if (ordinaryLockHeld(absolute)) {
+    releaseOwnedLock(lockFile, body);
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  HELD_STORE_LOCKS.add(absolute);
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    HELD_STORE_LOCKS.delete(absolute);
+    releaseOwnedLock(lockFile, body);
+  };
+}
+
+/** Обычное открытие отмечает себя и не делит хранилище с режимом входа. Между собой обычные открытия не мешают. */
+function acquireOrdinaryLock(databaseFile: string): () => void {
+  const absolute = resolve(databaseFile);
+  if (HELD_STORE_LOCKS.has(absolute) || storeHeldByLock(absolute)) {
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  const directory = ordinaryLockDirectory(absolute);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const lockFile = join(directory, `${process.pid}-${randomBytes(8).toString("hex")}`);
+  const body = lockBody();
+  if (!claimLockFile(lockFile, body)) {
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  if (storeHeldByLock(absolute)) {
+    releaseOwnedLock(lockFile, body);
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  return () => releaseOwnedLock(lockFile, body);
+}
+
+/** Обычный запуск не заводит свой файл блокировки, но чужую живую блокировку не обходит. */
+function storeHeldByLock(databaseFile: string): boolean {
+  const absolute = resolve(databaseFile);
+  if (HELD_STORE_LOCKS.has(absolute)) {
+    return true;
+  }
+  const lockFile = `${absolute}.lock`;
+  if (!existsSync(lockFile)) {
+    return false;
+  }
+  let content = "";
+  try {
+    content = readFileSync(lockFile, "utf8").trim();
+  } catch {
+    return false;
+  }
+  const pid = Number.parseInt(content, 10);
+  return Number.isFinite(pid) && processAlive(pid);
+}
+
+export function openTrainerStore(directory: string, options?: { exclusive?: boolean }) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
 
   const databaseFile = join(directory, STORE_FILE);
-  const storeExisted = existsSync(databaseFile);
-  const database = new DatabaseSync(databaseFile, { enableForeignKeyConstraints: true });
-
+  const releaseStoreLock = options?.exclusive ? acquireStoreLock(databaseFile) : acquireOrdinaryLock(databaseFile);
+  let database: DatabaseSync | undefined;
   try {
+    const storeExisted = existsSync(databaseFile);
+    database = new DatabaseSync(databaseFile, { enableForeignKeyConstraints: true });
     chmodSync(databaseFile, 0o600);
     database.exec("PRAGMA busy_timeout = 5000");
     migrateStore(database, databaseFile, storeExisted);
@@ -1036,9 +1313,14 @@ export function openTrainerStore(directory: string) {
       setVacuumPending(database, false);
     }
   } catch (error) {
-    database.close();
+    try {
+      database?.close();
+    } catch {
+      // Исходная ошибка важнее сбоя закрытия.
+    }
+    releaseStoreLock();
     throw error;
   }
 
-  return { database, databaseFile };
+  return { database, databaseFile, releaseStoreLock };
 }

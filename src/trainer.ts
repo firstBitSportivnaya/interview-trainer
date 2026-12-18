@@ -1,25 +1,36 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 
 import { DRAFT_TOKENS, liveModel, ModelFailure, type ModelPort, REPLY_TOKENS, REVIEW_TOKENS } from "./model.ts";
 import { removeSecret, sealSecret } from "./os-secret.ts";
 import {
   type AcceptProposalResult,
+  type AccountRole,
+  type AccountState,
+  type AccountSummary,
   type AddSourceFileResult,
   type ApproveDossierResult,
   type AssignExecutorResult,
   type AssignmentRecord,
   type CaseRecord,
+  type ChangePasswordResult,
+  type CreateAccountResult,
   type CustomerRecord,
   type DeleteKeyResult,
   type DeleteRecordResult,
+  type DisableAccountResult,
   type DismissPreparationResult,
   DOSSIER_LAYER_NAMES,
   type DossierLayers,
   type DossierRecord,
   type DraftDossierResult,
   type EmbeddingPort,
+  type EntranceActor,
+  type FirstAdministratorResult,
   type FinishSessionResult,
   foreignExecutor,
+  disableAllowed,
+  isAccountRole,
+  isAccountState,
   isDossierLayer,
   isPerformerRole,
   isProtocol,
@@ -28,9 +39,12 @@ import {
   type KeySummary,
   namedCharacters,
   type NoteUnreadFileResult,
+  normalizedLogin,
+  type OpenEntranceResult,
   type OpenSessionResult,
   OWNER_EXECUTOR_ID,
   type OwnerProfile,
+  passwordAccepted,
   type PerformerRole,
   type PreparationDraft,
   type PreparationEntry,
@@ -44,6 +58,7 @@ import {
   type RoleSessionDraft,
   type SaveCaseResult,
   type SaveKeyResult,
+  type SaveProfileResult,
   type SaveProxyResult,
   type SaveRoleTextResult,
   type SessionDraft,
@@ -111,6 +126,16 @@ import {
 
 export type {
   Protocol,
+  AccountRole,
+  AccountState,
+  AccountSummary,
+  CreateAccountResult,
+  FirstAdministratorResult,
+  ChangePasswordResult,
+  DisableAccountResult,
+  EntranceActor,
+  OpenEntranceResult,
+  SaveProfileResult,
   KeyDraft,
   SaveKeyResult,
   SaveProxyResult,
@@ -167,7 +192,15 @@ export type {
   AcceptProposalResult,
   ReviewFacts,
 } from "./trainer-domain.ts";
-export { DOSSIER_LAYER_NAMES, OWNER_EXECUTOR_ID, PERFORMER_ROLES, customerVoices } from "./trainer-domain.ts";
+export {
+  ACCOUNT_ROLES,
+  ACCOUNT_STATES,
+  DOSSIER_LAYER_NAMES,
+  MIN_PASSWORD_LENGTH,
+  OWNER_EXECUTOR_ID,
+  PERFORMER_ROLES,
+  customerVoices,
+} from "./trainer-domain.ts";
 export { ABSENT_FACT, DRAFT_LIMIT, CUSTOMER_LINE_TASK } from "./trainer-prompts.ts";
 export { STORE_VERSION } from "./trainer-store.ts";
 
@@ -193,8 +226,15 @@ function filesRevision(caseId: string, ids: string[]): string {
  * Модель приходит портом: проверка подставляет записанную, запуск — живую.
  * Эмбеддинги приходят отдельным портом. Без него ход фрагмент не ищет.
  */
-export function openTrainer(directory: string, model: ModelPort = liveModel(), embeddings?: EmbeddingPort) {
-  const { database, databaseFile } = openTrainerStore(directory);
+export function openTrainer(
+  directory: string,
+  model: ModelPort = liveModel(),
+  embeddings?: EmbeddingPort,
+  options?: { entrance?: boolean },
+) {
+  const entranceMode = options?.entrance === true;
+  const dummyVerifier = entranceMode ? hashPassword("dummy-verifier-not-a-login") : "";
+  const { database, databaseFile, releaseStoreLock } = openTrainerStore(directory, { exclusive: entranceMode });
   const records = trainerRecords(database, databaseFile);
   const {
     applyReviewFacts,
@@ -226,8 +266,144 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   const { ensureFragmentIndex, fragmentsForReview, fragmentsForTurn, loadFragmentRows } =
     trainerFragments(database, embeddings, records);
 
-  function readSourceFiles(caseId: string): SourceFileRecord[] {
-    return loadSourceFiles(caseId);
+  /** Сверка пароля: scrypt, случайная соль. Сам пароль в хранилище не попадает. */
+  function hashPassword(password: string): string {
+    const salt = randomBytes(16).toString("hex");
+    const derived = scryptSync(password, salt, 64).toString("hex");
+    return `scrypt$${salt}$${derived}`;
+  }
+
+  function verifyPassword(password: string, stored: string): boolean {
+    const parts = stored.split("$");
+    if (parts.length !== 3 || parts[0] !== "scrypt" || !parts[1] || !parts[2]) {
+      return false;
+    }
+    const expected = Buffer.from(parts[2], "hex");
+    if (expected.length === 0) {
+      return false;
+    }
+    const actual = scryptSync(password, parts[1], expected.length);
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  }
+
+  function tokenVerifier(token: string): string {
+    return createHash("sha256").update(token).digest("hex");
+  }
+
+  function actingAdministrators(): number {
+    const row = database
+      .prepare("SELECT count(*) AS total FROM accounts WHERE role = 'администратор' AND state = 'действует'")
+      .get() as Row | undefined;
+    return row ? integerColumn(row, "total") : 0;
+  }
+
+  function readAccount(login: string): (AccountSummary & { secretVerifier: string }) | undefined {
+    const row = database
+      .prepare("SELECT login, role, state, executor_id, secret_verifier FROM accounts WHERE login = ?")
+      .get(login) as Row | undefined;
+    if (!row) {
+      return undefined;
+    }
+    const role = textColumn(row, "role");
+    const state = textColumn(row, "state");
+    if (!isAccountRole(role) || !isAccountState(state)) {
+      throw new Error("Запись хранилища повреждена");
+    }
+    return {
+      login: textColumn(row, "login"),
+      role,
+      state,
+      executorId: textColumn(row, "executor_id"),
+      secretVerifier: textColumn(row, "secret_verifier"),
+    };
+  }
+
+  function accountSummary(account: AccountSummary): AccountSummary {
+    return {
+      login: account.login,
+      role: account.role,
+      state: account.state,
+      executorId: account.executorId,
+    };
+  }
+
+  /** Действующий субъект входа. В обычном запуске субъект не проверяется. */
+  function currentActor(actor: EntranceActor | undefined): EntranceActor | undefined {
+    if (!entranceMode) {
+      return undefined;
+    }
+    if (!actor) {
+      return undefined;
+    }
+    const login = normalizedLogin(actor.login);
+    if (!login || !actor.executorId || !isAccountRole(actor.role)) {
+      return undefined;
+    }
+    const account = readAccount(login);
+    if (!account || account.state !== "действует") {
+      return undefined;
+    }
+    if (account.role !== actor.role || account.executorId !== actor.executorId) {
+      return undefined;
+    }
+    return { login: account.login, role: account.role, executorId: account.executorId };
+  }
+
+  function actorAllowed(actor: EntranceActor | undefined, roles?: readonly AccountRole[]): boolean {
+    if (!entranceMode) {
+      return true;
+    }
+    const current = currentActor(actor);
+    if (!current) {
+      return false;
+    }
+    return roles === undefined || roles.includes(current.role);
+  }
+
+  function actorRefused(actor: EntranceActor | undefined, roles?: readonly AccountRole[]): boolean {
+    return !actorAllowed(actor, roles);
+  }
+
+  function caseReadable(actor: EntranceActor | undefined, caseId: string): boolean {
+    if (!entranceMode) {
+      return true;
+    }
+    const current = currentActor(actor);
+    if (!current) {
+      return false;
+    }
+    if (current.role !== "исполнитель") {
+      return true;
+    }
+    return assignmentExists(current.executorId, caseId);
+  }
+
+  function sessionReadable(session: SessionRecord | undefined, actor: EntranceActor | undefined): boolean {
+    if (!entranceMode) {
+      return session !== undefined;
+    }
+    const current = currentActor(actor);
+    return session !== undefined && current !== undefined && session.executorId === current.executorId;
+  }
+
+  function hideServiceLayer(dossier: DossierRecord, actor: EntranceActor | undefined): DossierRecord {
+    if (entranceMode && currentActor(actor)?.role === "исполнитель") {
+      return { ...dossier, serviceLayer: "" };
+    }
+    return dossier;
+  }
+
+  function readSourceFiles(caseId: string, actor?: EntranceActor): SourceFileRecord[] {
+    if (entranceMode) {
+      if (!currentActor(actor) || !caseReadable(actor, caseId)) {
+        return [];
+      }
+    }
+    const files = loadSourceFiles(caseId);
+    if (entranceMode && currentActor(actor)?.role === "исполнитель") {
+      return files.filter((file) => file.layer !== "serviceLayer");
+    }
+    return files;
   }
 
   /**
@@ -588,18 +764,265 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
   }
 
   return {
+    /** Ядро открыто в режиме входа. Обычный запуск этим флагом не слушает чужой адрес. */
+    inEntranceMode(): boolean {
+      return entranceMode;
+    },
+
+    /** Есть ли действующий администратор. Первого администратора заводят, пока их нет. */
+    hasActingAdministrator(): boolean {
+      return actingAdministrators() > 0;
+    },
+
+    /**
+     * Первый администратор установки. Идентификатор исполнителя — `владелец`.
+     * Заводится только пока действующих администраторов нет; с другого компьютера веб эту операцию не открывает.
+     */
+    createFirstAdministrator(draft: { login: string; password: string }): FirstAdministratorResult {
+      if (actingAdministrators() > 0) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const login = normalizedLogin(draft.login);
+      if (!login) {
+        return { ok: false, reason: "incomplete" };
+      }
+      if (!passwordAccepted(draft.password)) {
+        return { ok: false, reason: "password" };
+      }
+      if (readAccount(login)) {
+        return { ok: false, reason: "duplicate" };
+      }
+      const account: AccountSummary = {
+        login,
+        role: "администратор",
+        state: "действует",
+        executorId: OWNER_EXECUTOR_ID,
+      };
+      try {
+        database
+          .prepare(
+            `INSERT INTO accounts (login, role, state, secret_verifier, executor_id)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(
+            account.login,
+            account.role,
+            account.state,
+            hashPassword(draft.password),
+            account.executorId,
+          );
+      } catch (error) {
+        if (isUniqueConstraint(error)) {
+          return { ok: false, reason: "duplicate" };
+        }
+        throw error;
+      }
+      return { ok: true, account: accountSummary(account) };
+    },
+
+    /** Заводит учётную запись роли. Новый идентификатор исполнителя не совпадает с `владелец`. */
+    createAccount(draft: {
+      actor?: EntranceActor;
+      login: string;
+      password: string;
+      role: string;
+    }): CreateAccountResult {
+      if (actorRefused(draft.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const login = normalizedLogin(draft.login);
+      const role = draft.role.trim();
+      if (!login) {
+        return { ok: false, reason: "incomplete" };
+      }
+      if (!isAccountRole(role)) {
+        return { ok: false, reason: "role" };
+      }
+      if (!passwordAccepted(draft.password)) {
+        return { ok: false, reason: "password" };
+      }
+      if (readAccount(login)) {
+        return { ok: false, reason: "duplicate" };
+      }
+      const account: AccountSummary = {
+        login,
+        role,
+        state: "действует",
+        executorId: randomUUID(),
+      };
+      try {
+        database
+          .prepare(
+            `INSERT INTO accounts (login, role, state, secret_verifier, executor_id)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .run(
+            account.login,
+            account.role,
+            account.state,
+            hashPassword(draft.password),
+            account.executorId,
+          );
+      } catch (error) {
+        if (isUniqueConstraint(error)) {
+          return { ok: false, reason: "duplicate" };
+        }
+        throw error;
+      }
+      return { ok: true, account: accountSummary(account) };
+    },
+
+    /** Меняет пароль учётной записи. Короткий пароль прежний не меняет. */
+    changePassword(draft: { actor?: EntranceActor; login: string; password: string }): ChangePasswordResult {
+      if (actorRefused(draft.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const login = normalizedLogin(draft.login);
+      if (!readAccount(login)) {
+        return { ok: false, reason: "missing" };
+      }
+      if (!passwordAccepted(draft.password)) {
+        return { ok: false, reason: "password" };
+      }
+      database
+        .prepare("UPDATE accounts SET secret_verifier = ? WHERE login = ?")
+        .run(hashPassword(draft.password), login);
+      return { ok: true };
+    },
+
+    /**
+     * Отключает учётную запись. Последнюю действующую запись администратора не отключают.
+     * Живые входы этой записи заканчиваются, сессии репетиции остаются.
+     */
+    disableAccount(draft: { actor?: EntranceActor; login: string }): DisableAccountResult {
+      if (actorRefused(draft.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const login = normalizedLogin(draft.login);
+      const account = readAccount(login);
+      if (!account) {
+        return { ok: false, reason: "missing" };
+      }
+      if (!disableAllowed(account.role, account.state, actingAdministrators())) {
+        return { ok: false, reason: "lastAdmin" };
+      }
+      const ended = new Date().toISOString();
+      inTransaction(database, () => {
+        database.prepare("UPDATE accounts SET state = 'отключена' WHERE login = ?").run(login);
+        database
+          .prepare("UPDATE entrances SET ended = ? WHERE account_login = ? AND ended IS NULL")
+          .run(ended, login);
+      });
+      return { ok: true };
+    },
+
+    /** Люди установки без сверок пароля. В режиме входа читает только администратор. */
+    listAccounts(actor?: EntranceActor): AccountSummary[] {
+      if (actorRefused(actor, ["администратор"])) {
+        return [];
+      }
+      const rows = database
+        .prepare("SELECT login, role, state, executor_id FROM accounts ORDER BY rowid")
+        .all() as Row[];
+      return rows.map((row) => {
+        const role = textColumn(row, "role");
+        const state = textColumn(row, "state");
+        if (!isAccountRole(role) || !isAccountState(state)) {
+          throw new Error("Запись хранилища повреждена");
+        }
+        return {
+          login: textColumn(row, "login"),
+          role,
+          state,
+          executorId: textColumn(row, "executor_id"),
+        };
+      });
+    },
+
+    /**
+     * Открывает вход логином и паролем действующей записи.
+     * Знак входа — 32 случайных байта; в хранилище лежит только sha256-сверка.
+     * Неверный пароль и неизвестный логин дают один и тот же отказ.
+     */
+    openEntrance(draft: { login: string; password: string }): OpenEntranceResult {
+      const refused: OpenEntranceResult = { ok: false, reason: "refused" };
+      const login = normalizedLogin(draft.login);
+      if (!login || !draft.password) {
+        return refused;
+      }
+      const account = readAccount(login);
+      const verifier = account?.secretVerifier ?? dummyVerifier;
+      const passwordOk = verifyPassword(draft.password, verifier);
+      if (!account || account.state !== "действует" || !passwordOk) {
+        return refused;
+      }
+      const token = randomBytes(32).toString("hex");
+      database
+        .prepare("INSERT INTO entrances (account_login, token_verifier, ended) VALUES (?, ?, NULL)")
+        .run(account.login, tokenVerifier(token));
+      return {
+        ok: true,
+        token,
+        actor: { login: account.login, role: account.role, executorId: account.executorId },
+      };
+    },
+
+    /** Узнаёт учётную запись по знаку входа. Отключённая запись и законченный вход не находят. */
+    resumeEntrance(token: string): EntranceActor | undefined {
+      if (!token) {
+        return undefined;
+      }
+      const row = database
+        .prepare(
+          `SELECT a.login, a.role, a.executor_id
+           FROM entrances e JOIN accounts a ON a.login = e.account_login
+           WHERE e.token_verifier = ? AND e.ended IS NULL AND a.state = 'действует'`,
+        )
+        .get(tokenVerifier(token)) as Row | undefined;
+      if (!row) {
+        return undefined;
+      }
+      const role = textColumn(row, "role");
+      if (!isAccountRole(role)) {
+        throw new Error("Запись хранилища повреждена");
+      }
+      return {
+        login: textColumn(row, "login"),
+        role,
+        executorId: textColumn(row, "executor_id"),
+      };
+    },
+
+    /** Заканчивает вход. Повтор и чужой знак ничего не меняют. */
+    endEntrance(token: string): boolean {
+      if (!token) {
+        return false;
+      }
+      const result = database
+        .prepare("UPDATE entrances SET ended = ? WHERE token_verifier = ? AND ended IS NULL")
+        .run(new Date().toISOString(), tokenVerifier(token));
+      return result.changes > 0;
+    },
+
     /** Закрывает файл хранилища. Повторный вызов ничего не делает. */
     close(): void {
       if (closed) {
         return;
       }
       closed = true;
-      database.close();
+      try {
+        database.close();
+      } finally {
+        releaseStoreLock();
+      }
     },
 
     /** Дописывает ключ отдельно от уже сохранённых. Пустое поле или чужой протокол ключ не создают. Чужой исполнитель ключ не записывает. */
-    saveKey(draft: KeyDraft & { executorId?: string }): SaveKeyResult {
-      if (foreignExecutor(draft.executorId)) {
+    saveKey(draft: KeyDraft & { executorId?: string; actor?: EntranceActor }): SaveKeyResult {
+      if (actorRefused(draft.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const protocol = draft.protocol.trim();
@@ -626,8 +1049,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Записывает один HTTP-прокси установки.
      * Через него идут вызовы всех ключей. Логин и пароль в предпросмотр не входят.
      */
-    saveProxy(draft: { proxyUrl: string; executorId?: string }): SaveProxyResult {
-      if (foreignExecutor(draft.executorId)) {
+    saveProxy(draft: { proxyUrl: string; executorId?: string; actor?: EntranceActor }): SaveProxyResult {
+      if (actorRefused(draft.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const stored = proxyStored(draft.proxyUrl);
@@ -639,8 +1065,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Убирает прокси. Дальше вызов идёт напрямую на базовый адрес ключа. */
-    clearProxy(draft?: { executorId?: string }): { ok: true } | { ok: false; reason: "forbidden" } {
-      if (foreignExecutor(draft?.executorId)) {
+    clearProxy(draft?: { executorId?: string; actor?: EntranceActor }): { ok: true } | { ok: false; reason: "forbidden" } {
+      if (actorRefused(draft?.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft?.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       database.prepare("DELETE FROM store_flags WHERE name = ?").run(PROXY_FLAG);
@@ -648,7 +1077,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Схема, хост и порт записанного прокси. Секрета адреса здесь нет. */
-    proxyPreview(): string | undefined {
+    proxyPreview(actor?: EntranceActor): string | undefined {
+      if (entranceMode && !currentActor(actor)) {
+        return undefined;
+      }
       const stored = storedProxy();
       if (!stored) {
         return undefined;
@@ -661,7 +1093,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Возвращает сохранённые ключи без секрета целиком. Секрет не расшифровывается: хвост записан при сохранении. */
-    listKeys(): KeySummary[] {
+    listKeys(actor?: EntranceActor): KeySummary[] {
+      if (entranceMode && !currentActor(actor)) {
+        return [];
+      }
+      const showSecret = !entranceMode || currentActor(actor)?.role === "администратор";
       const rows = database
         .prepare(
           `SELECT id, protocol, base_address, model_name, secret_tail, secret = '' AS secret_removed
@@ -673,13 +1109,14 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         if (!isProtocol(protocol)) {
           throw new Error("Список ключей повреждён");
         }
+        const removed = integerColumn(row, "secret_removed") === 1;
         return {
           id: textColumn(row, "id"),
           protocol,
           baseAddress: textColumn(row, "base_address"),
           modelName: textColumn(row, "model_name"),
-          secretPreview: tailPreview(textColumn(row, "secret_tail")),
-          secretRemoved: integerColumn(row, "secret_removed") === 1,
+          secretPreview: showSecret ? tailPreview(textColumn(row, "secret_tail")) : tailPreview(""),
+          secretRemoved: removed,
         };
       });
     },
@@ -690,8 +1127,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * У ключа завершённых сессий снимается секрет, название остаётся в истории и для новой сессии не годится.
      * Удаляет владелец.
      */
-    deleteKey(draft: { keyId: string; executorId?: string }): DeleteKeyResult {
-      if (foreignExecutor(draft.executorId)) {
+    deleteKey(draft: { keyId: string; executorId?: string; actor?: EntranceActor }): DeleteKeyResult {
+      if (actorRefused(draft.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const keyId = draft.keyId.trim();
@@ -725,7 +1165,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Первый ключ установки, секрет которого открывается.
      * Список ключей по-прежнему отдаёт только хвост секрета.
      */
-    readableKey(): KeyDraft | undefined {
+    readableKey(actor?: EntranceActor): KeyDraft | undefined {
+      if (actorRefused(actor, ["администратор"])) {
+        return undefined;
+      }
       const rows = database
         .prepare("SELECT id, protocol, base_address, model_name, secret FROM keys ORDER BY rowid")
         .all() as Row[];
@@ -754,8 +1197,12 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       title: string;
       characters?: readonly string[];
       executorId?: string;
+      actor?: EntranceActor;
     }): SaveCaseResult {
-      if (foreignExecutor(draft.executorId)) {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const customerName = draft.customerName.trim();
@@ -788,8 +1235,12 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       title: string;
       characters?: readonly string[];
       executorId?: string;
+      actor?: EntranceActor;
     }): SaveCaseResult {
-      if (foreignExecutor(draft.executorId)) {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const customerId = draft.customerId.trim();
@@ -818,19 +1269,45 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Возвращает заказчиков в порядке появления. */
-    listCustomers(): CustomerRecord[] {
+    listCustomers(actor?: EntranceActor): CustomerRecord[] {
+      if (entranceMode && !currentActor(actor)) {
+        return [];
+      }
       const rows = database.prepare("SELECT id, name FROM customers ORDER BY rowid").all() as Row[];
-      return rows.map((row) => ({ id: textColumn(row, "id"), name: textColumn(row, "name") }));
+      const current = currentActor(actor);
+      const visible =
+        current?.role === "исполнитель"
+          ? rows.filter((row) =>
+              database
+                .prepare(
+                  `SELECT 1 FROM assignments a JOIN cases c ON c.id = a.case_id
+                   WHERE a.executor_id = ? AND c.customer_id = ? LIMIT 1`,
+                )
+                .get(current.executorId, textColumn(row, "id")),
+            )
+          : rows;
+      return visible.map((row) => ({ id: textColumn(row, "id"), name: textColumn(row, "name") }));
     },
 
     /** Возвращает проекты в порядке появления. */
-    listCases(): CaseRecord[] {
+    listCases(actor?: EntranceActor): CaseRecord[] {
+      if (entranceMode && !currentActor(actor)) {
+        return [];
+      }
       const rows = database.prepare(`${caseQuery} ORDER BY cases.rowid`).all() as Row[];
-      return rows.map((row) => loadCase(row));
+      const cases = rows.map((row) => loadCase(row));
+      const current = currentActor(actor);
+      if (current?.role === "исполнитель") {
+        return cases.filter((item) => assignmentExists(current.executorId, item.id));
+      }
+      return cases;
     },
 
     /** Возвращает проект. Нет идентификатора — проекта нет. */
-    readCase(caseId: string): CaseRecord | undefined {
+    readCase(caseId: string, actor?: EntranceActor): CaseRecord | undefined {
+      if (entranceMode && !caseReadable(actor, caseId)) {
+        return undefined;
+      }
       const row = database.prepare(`${caseQuery} WHERE cases.id = ?`).get(caseId) as Row | undefined;
       return row ? loadCase(row) : undefined;
     },
@@ -839,8 +1316,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Удаляет заказчика по ADR-0022.
      * Заказчика с проектами удалить нельзя. Удаляет владелец.
      */
-    deleteCustomer(draft: { customerId: string; executorId?: string }): DeleteRecordResult {
-      if (foreignExecutor(draft.executorId)) {
+    deleteCustomer(draft: { customerId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const customerId = draft.customerId.trim();
@@ -862,8 +1342,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Проект без сессий уходит вместе с файлами, версиями досье, назначениями и ходом подготовки.
      * Удаляет владелец.
      */
-    deleteCase(draft: { caseId: string; executorId?: string }): DeleteRecordResult {
-      if (foreignExecutor(draft.executorId)) {
+    deleteCase(draft: { caseId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const caseId = draft.caseId.trim();
@@ -893,7 +1376,10 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Ставит или снимает отметку «портфолио уже отправлено».
      * Другие поля проекта и досье не меняет. Неизвестного проекта нет.
      */
-    setPortfolioSent(caseId: string, sent: boolean): SetPortfolioSentResult {
+    setPortfolioSent(caseId: string, sent: boolean, actor?: EntranceActor): SetPortfolioSentResult {
+      if (actorRefused(actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
       const id = caseId.trim();
       if (!id || !caseExists(id)) {
         return { ok: false, reason: "missing" };
@@ -907,8 +1393,13 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Записывает профиль исполнителя.
      * Без идентификатора это профиль владельца. Повторная запись заменяет ту же строку.
      */
-    saveProfile(draft: OwnerProfile & { executorId?: string }): void {
-      const executorId = profileExecutorId(draft.executorId);
+    saveProfile(draft: OwnerProfile & { executorId?: string; actor?: EntranceActor }): SaveProfileResult {
+      if (actorRefused(draft.actor)) {
+        return { ok: false, reason: "forbidden" };
+      }
+      const executorId = entranceMode
+        ? currentActor(draft.actor)!.executorId
+        : profileExecutorId(draft.executorId);
       database
         .prepare(
           `INSERT INTO profiles (executor_id, resume, portfolio, cases_text) VALUES (?, ?, ?, ?)
@@ -918,10 +1409,22 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
              cases_text = excluded.cases_text`,
         )
         .run(executorId, draft.resume.trim(), draft.portfolio.trim(), draft.cases.trim());
+      return { ok: true };
     },
 
     /** Возвращает профиль исполнителя. Без идентификатора — профиль владельца. Пока его не сохраняли, поля пустые. */
-    readProfile(executorId?: string): OwnerProfile {
+    readProfile(executorId?: string, actor?: EntranceActor): OwnerProfile | undefined {
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current) {
+          return undefined;
+        }
+        const wanted = executorId === undefined ? current.executorId : profileExecutorId(executorId);
+        if (wanted !== current.executorId) {
+          return undefined;
+        }
+        return loadProfile(wanted);
+      }
       return loadProfile(profileExecutorId(executorId));
     },
 
@@ -939,8 +1442,12 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       places?: readonly SourcePlace[];
       recognized?: boolean;
       executorId?: string;
+      actor?: EntranceActor;
     }): AddSourceFileResult {
-      if (foreignExecutor(draft.executorId)) {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const layer = draft.layer.trim();
@@ -994,23 +1501,35 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Возвращает перечень файлов проекта в порядке записи. Текста и мест слайдов в нём нет. */
-    listSourceFiles(caseId: string): SourceFileSummary[] {
+    listSourceFiles(caseId: string, actor?: EntranceActor): SourceFileSummary[] {
       if (!caseExists(caseId)) {
         return [];
       }
-      return loadSourceFileSummaries(caseId);
+      if (entranceMode && (!currentActor(actor) || !caseReadable(actor, caseId))) {
+        return [];
+      }
+      const files = loadSourceFileSummaries(caseId);
+      if (entranceMode && currentActor(actor)?.role === "исполнитель") {
+        return files.filter((file) => file.layer !== "serviceLayer");
+      }
+      return files;
     },
 
     /** Возвращает полные файлы проекта с текстом и местами слайдов. Нет проекта — списка нет. */
-    readSourceFiles,
+    readSourceFiles(caseId: string, actor?: EntranceActor): SourceFileRecord[] {
+      return readSourceFiles(caseId, actor);
+    },
 
     /**
      * Убирает файл проекта по ADR-0022.
      * Файл исчезает из материалов будущих черновиков. Утверждённое досье и снимки сессий сохраняют текст.
      * Удаляет владелец.
      */
-    deleteSourceFile(draft: { fileId: string; executorId?: string }): DeleteRecordResult {
-      if (foreignExecutor(draft.executorId)) {
+    deleteSourceFile(draft: { fileId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const fileId = draft.fileId.trim();
@@ -1029,8 +1548,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Записывает файл без текста.
      * Слой не назначает и абзац не сочиняет: в черновик такая запись не входит.
      */
-    noteUnreadFile(draft: { caseId: string; name: string; executorId?: string }): NoteUnreadFileResult {
-      if (foreignExecutor(draft.executorId)) {
+    noteUnreadFile(draft: { caseId: string; name: string; executorId?: string; actor?: EntranceActor }): NoteUnreadFileResult {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const caseId = draft.caseId.trim();
@@ -1055,8 +1577,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Возвращает непрочитанные файлы проекта. Нет проекта — списка нет. */
-    listUnreadFiles(caseId: string): UnreadFileRecord[] {
+    listUnreadFiles(caseId: string, actor?: EntranceActor): UnreadFileRecord[] {
       if (!caseExists(caseId)) {
+        return [];
+      }
+      if (entranceMode && (!currentActor(actor) || !caseReadable(actor, caseId))) {
         return [];
       }
       return loadUnreadFiles(caseId);
@@ -1068,9 +1593,12 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Черновик не записывается и сессию не открывает: в диалог он попадёт только после правки и утверждения.
      */
     async draftDossier(
-      draft: { caseId: string; keyId: string } & DossierLayers,
+      draft: { caseId: string; keyId: string; actor?: EntranceActor } & DossierLayers,
       onText?: (received: number) => void,
     ): Promise<DraftDossierResult> {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
       const caseId = draft.caseId.trim();
       const keyId = draft.keyId.trim();
       const pasted: DossierLayers = {
@@ -1078,7 +1606,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
         serviceLayer: draft.serviceLayer.trim(),
         crib: draft.crib.trim(),
       };
-      const sourceFiles = caseId ? readSourceFiles(caseId) : [];
+      const sourceFiles = caseId ? readSourceFiles(caseId, draft.actor) : [];
       const layers = composeLayers(pasted, sourceFiles);
       if (!caseId || !keyId || (!layers.material && !layers.serviceLayer && !layers.crib)) {
         return { ok: false, reason: "incomplete" };
@@ -1162,8 +1690,12 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       serviceLayer: string;
       crib: string;
       executorId?: string;
+      actor?: EntranceActor;
     }): ApproveDossierResult {
-      if (foreignExecutor(draft.executorId)) {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       if (!caseExists(draft.caseId)) {
@@ -1202,31 +1734,43 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Возвращает утверждённое досье. Нет идентификатора — досье нет. */
-    readDossier(dossierId: string): DossierRecord | undefined {
+    readDossier(dossierId: string, actor?: EntranceActor): DossierRecord | undefined {
       const row = database
         .prepare("SELECT id, case_id, material, service_layer, crib, created_at, files_revision FROM dossiers WHERE id = ?")
         .get(dossierId) as Row | undefined;
-      return row ? readDossierRecord(row) : undefined;
+      if (!row) {
+        return undefined;
+      }
+      if (entranceMode && (!currentActor(actor) || !caseReadable(actor, textColumn(row, "case_id")))) {
+        return undefined;
+      }
+      return hideServiceLayer(readDossierRecord(row), actor);
     },
 
     /**
      * Возвращает последнее утверждённое досье проекта.
      * Черновик сюда не входит. Пока владелец не утвердил правку, досье нет.
      */
-    readApprovedDossier(caseId: string): DossierRecord | undefined {
+    readApprovedDossier(caseId: string, actor?: EntranceActor): DossierRecord | undefined {
+      if (entranceMode && (!currentActor(actor) || !caseReadable(actor, caseId))) {
+        return undefined;
+      }
       const row = database
         .prepare(
           `SELECT id, case_id, material, service_layer, crib, created_at, files_revision
            FROM dossiers WHERE case_id = ? ORDER BY rowid DESC LIMIT 1`,
         )
         .get(caseId) as Row | undefined;
-      return row ? readDossierRecord(row) : undefined;
+      return row ? hideServiceLayer(readDossierRecord(row), actor) : undefined;
     },
 
     /** Возвращает версии досье проекта, новые первыми. Нет проекта — списка нет. */
-    listDossiers(caseId: string): DossierRecord[] {
+    listDossiers(caseId: string, actor?: EntranceActor): DossierRecord[] {
       const id = caseId.trim();
       if (!id || !caseExists(id)) {
+        return [];
+      }
+      if (entranceMode && (!currentActor(actor) || !caseReadable(actor, id))) {
         return [];
       }
       const rows = database
@@ -1235,7 +1779,7 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
            FROM dossiers WHERE case_id = ? ORDER BY rowid DESC`,
         )
         .all(id) as Row[];
-      return rows.map((row) => readDossierRecord(row));
+      return rows.map((row) => hideServiceLayer(readDossierRecord(row), actor));
     },
 
     /**
@@ -1243,8 +1787,11 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Текущую утверждённую версию и версию, с которой открывали сессию, удалить нельзя.
      * Удаляет владелец.
      */
-    deleteDossier(draft: { dossierId: string; executorId?: string }): DeleteRecordResult {
-      if (foreignExecutor(draft.executorId)) {
+    deleteDossier(draft: { dossierId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
+      if (actorRefused(draft.actor, ["руководитель"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const dossierId = draft.dossierId.trim();
@@ -1271,10 +1818,21 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Владельцу строка не нужна: он открывает любой свой проект. Повтор той же пары вторую строку не создаёт.
      * Назначает владелец. Открытую сессию это не закрывает и не перенацеливает.
      */
-    assignExecutor(draft: { executorId: string; caseId: string; actorId?: string }): AssignExecutorResult {
-      const actorId = (draft.actorId ?? OWNER_EXECUTOR_ID).trim();
-      if (actorId !== OWNER_EXECUTOR_ID) {
-        return { ok: false, reason: "forbidden" };
+    assignExecutor(draft: {
+      executorId: string;
+      caseId: string;
+      actorId?: string;
+      actor?: EntranceActor;
+    }): AssignExecutorResult {
+      if (entranceMode) {
+        if (actorRefused(draft.actor, ["руководитель"])) {
+          return { ok: false, reason: "forbidden" };
+        }
+      } else {
+        const actorId = (draft.actorId ?? OWNER_EXECUTOR_ID).trim();
+        if (actorId !== OWNER_EXECUTOR_ID) {
+          return { ok: false, reason: "forbidden" };
+        }
       }
       const executorId = draft.executorId.trim();
       const caseId = draft.caseId.trim();
@@ -1287,6 +1845,16 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       if (executorId === OWNER_EXECUTOR_ID) {
         return { ok: true };
       }
+      if (entranceMode) {
+        const account = database
+          .prepare(
+            "SELECT 1 AS found FROM accounts WHERE executor_id = ? AND role = 'исполнитель' AND state = 'действует'",
+          )
+          .get(executorId) as Row | undefined;
+        if (!account) {
+          return { ok: false, reason: "missing" };
+        }
+      }
       database
         .prepare("INSERT OR IGNORE INTO assignments (executor_id, case_id) VALUES (?, ?)")
         .run(executorId, caseId);
@@ -1298,10 +1866,21 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Уже открытая сессия остаётся на досье и текстах файлов, с которыми её открыли.
      * Следующее открытие этой пары не проходит. Отзывает владелец.
      */
-    revokeAssignment(draft: { executorId: string; caseId: string; actorId?: string }): RevokeAssignmentResult {
-      const actorId = (draft.actorId ?? OWNER_EXECUTOR_ID).trim();
-      if (actorId !== OWNER_EXECUTOR_ID) {
-        return { ok: false, reason: "forbidden" };
+    revokeAssignment(draft: {
+      executorId: string;
+      caseId: string;
+      actorId?: string;
+      actor?: EntranceActor;
+    }): RevokeAssignmentResult {
+      if (entranceMode) {
+        if (actorRefused(draft.actor, ["руководитель"])) {
+          return { ok: false, reason: "forbidden" };
+        }
+      } else {
+        const actorId = (draft.actorId ?? OWNER_EXECUTOR_ID).trim();
+        if (actorId !== OWNER_EXECUTOR_ID) {
+          return { ok: false, reason: "forbidden" };
+        }
       }
       const executorId = draft.executorId.trim();
       const caseId = draft.caseId.trim();
@@ -1319,9 +1898,15 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Возвращает назначения проекта в порядке записи. Нет проекта — списка нет. */
-    listAssignments(caseId: string): AssignmentRecord[] {
+    listAssignments(caseId: string, actor?: EntranceActor): AssignmentRecord[] {
       if (!caseExists(caseId)) {
         return [];
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || current.role === "исполнитель") {
+          return [];
+        }
       }
       const rows = database
         .prepare("SELECT executor_id, case_id FROM assignments WHERE case_id = ? ORDER BY rowid")
@@ -1343,7 +1928,16 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       const side = draft.side.trim();
       const character = draft.character.trim();
       const role = draft.role.trim();
-      const executorId = draft.executorId.trim();
+      let executorId = draft.executorId.trim();
+      let sessionRole: AccountRole | undefined;
+      if (entranceMode) {
+        if (actorRefused(draft.actor)) {
+          return { ok: false, reason: "forbidden" };
+        }
+        const actor = currentActor(draft.actor)!;
+        executorId = actor.executorId;
+        sessionRole = actor.role;
+      }
       const keyId = draft.keyId;
       if (!caseId || !dossierId || !side || !character || !role || !executorId || !keyId.trim()) {
         return { ok: false, reason: "incomplete" };
@@ -1359,7 +1953,8 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
       if (!caseExists(caseId) || !key || textColumn(key, "secret") === "") {
         return { ok: false, reason: "missing" };
       }
-      if (executorId !== OWNER_EXECUTOR_ID && !assignmentExists(executorId, caseId)) {
+      const needsAssignment = entranceMode ? sessionRole === "исполнитель" : executorId !== OWNER_EXECUTOR_ID;
+      if (needsAssignment && !assignmentExists(executorId, caseId)) {
         return { ok: false, reason: "assignment" };
       }
 
@@ -1422,7 +2017,13 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      */
     openRoleSession(draft: RoleSessionDraft): OpenSessionResult {
       const role = draft.role.trim();
-      const executorId = draft.executorId.trim();
+      let executorId = draft.executorId.trim();
+      if (entranceMode) {
+        if (actorRefused(draft.actor)) {
+          return { ok: false, reason: "forbidden" };
+        }
+        executorId = currentActor(draft.actor)!.executorId;
+      }
       const keyId = draft.keyId.trim();
       if (!role || !executorId || !keyId) {
         return { ok: false, reason: "incomplete" };
@@ -1475,20 +2076,27 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
     },
 
     /** Возвращает сессию. Нет идентификатора — сессии нет. */
-    readSession(sessionId: string): SessionRecord | undefined {
-      return loadSession(sessionId);
+    readSession(sessionId: string, actor?: EntranceActor): SessionRecord | undefined {
+      const session = loadSession(sessionId);
+      if (!sessionReadable(session, actor)) {
+        return undefined;
+      }
+      return session;
     },
 
     /** Возвращает стенограмму сессии. Нет сессии — записи нет. */
-    readTranscript(sessionId: string): TranscriptLine[] | undefined {
-      if (!loadSession(sessionId)) {
+    readTranscript(sessionId: string, actor?: EntranceActor): TranscriptLine[] | undefined {
+      if (!sessionReadable(loadSession(sessionId), actor)) {
         return undefined;
       }
       return readTranscriptRows(sessionId);
     },
 
     /** Возвращает разбор законченной сессии. Открытая сессия и чужой идентификатор разбора не имеют. */
-    readReview(sessionId: string): ReviewRecord | undefined {
+    readReview(sessionId: string, actor?: EntranceActor): ReviewRecord | undefined {
+      if (!sessionReadable(loadSession(sessionId), actor)) {
+        return undefined;
+      }
       return readReviewRow(sessionId);
     },
 
@@ -1497,10 +2105,13 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Сбой и пустой ответ сессию не заканчивают и ход подготовки не меняют.
      * Блок ХОД дописывает ход этой тройки. Текст разбора — до маркера.
      */
-    async finishSession(sessionId: string): Promise<FinishSessionResult> {
+    async finishSession(sessionId: string, actor?: EntranceActor): Promise<FinishSessionResult> {
       const session = loadSession(sessionId);
       if (!session) {
         return { ok: false, reason: "missing" };
+      }
+      if (!sessionReadable(session, actor)) {
+        return { ok: false, reason: "forbidden" };
       }
       if (session.status !== "open" || finishing.has(session.id)) {
         return { ok: false, reason: "finished" };
@@ -1551,9 +2162,13 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * Повторный вызов модель не зовёт: очередь сама не продолжается.
      * signal обрывает генерацию, когда страница закрыла поток.
      */
-    async *openingQuestion(sessionId: string, signal?: AbortSignal): AsyncIterable<SpeechEvent> {
+    async *openingQuestion(sessionId: string, signal?: AbortSignal, actor?: EntranceActor): AsyncIterable<SpeechEvent> {
       const session = loadSession(sessionId);
       if (!session) {
+        yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
+        return;
+      }
+      if (!sessionReadable(session, actor)) {
         yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
         return;
       }
@@ -1636,9 +2251,18 @@ export function openTrainer(directory: string, model: ModelPort = liveModel(), e
      * signal обрывает генерацию, когда страница закрыла поток.
      * Вопросы одной сессии идут по очереди, чтобы ход, который ещё идёт, не считался повтором срыва.
      */
-    async *reply(sessionId: string, line: string, signal?: AbortSignal): AsyncIterable<SpeechEvent> {
+    async *reply(
+      sessionId: string,
+      line: string,
+      signal?: AbortSignal,
+      actor?: EntranceActor,
+    ): AsyncIterable<SpeechEvent> {
       const session = loadSession(sessionId);
       if (!session) {
+        yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
+        return;
+      }
+      if (!sessionReadable(session, actor)) {
         yield { kind: "failure", reason: "missing", message: FAILURE_MESSAGE.missing };
         return;
       }
@@ -1724,42 +2348,96 @@ ${text}`;
     },
 
     /** Возвращает открытые сессии в порядке открытия. */
-    listOpenSessions(): SessionRecord[] {
-      const rows = database
-        .prepare(
-          `SELECT ${SESSION_COLUMNS} FROM sessions WHERE status = 'open' ORDER BY rowid`,
-        )
-        .all() as Row[];
+    listOpenSessions(actor?: EntranceActor): SessionRecord[] {
+      const current = currentActor(actor);
+      if (entranceMode && !current) {
+        return [];
+      }
+      const rows = (
+        entranceMode
+          ? database
+              .prepare(
+                `SELECT ${SESSION_COLUMNS} FROM sessions WHERE status = 'open' AND executor_id = ? ORDER BY rowid`,
+              )
+              .all(current!.executorId)
+          : database.prepare(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE status = 'open' ORDER BY rowid`).all()
+      ) as Row[];
       return rows.map((row) => readSessionRecord(row));
     },
 
     /** Возвращает сессии в порядке открытия, включая законченные. */
-    listSessions(): SessionRecord[] {
-      const rows = database.prepare(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY rowid`).all() as Row[];
+    listSessions(actor?: EntranceActor): SessionRecord[] {
+      const current = currentActor(actor);
+      if (entranceMode && !current) {
+        return [];
+      }
+      const rows = (
+        entranceMode
+          ? database
+              .prepare(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE executor_id = ? ORDER BY rowid`)
+              .all(current!.executorId)
+          : database.prepare(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY rowid`).all()
+      ) as Row[];
       return rows.map((row) => readSessionRecord(row));
     },
 
     /** Возвращает записи хода тройки, включая закрытые. Чужая роль — пустой список. */
-    readPreparationEntries(caseId: string, role: string, executorId: string): PreparationEntry[] {
+    readPreparationEntries(
+      caseId: string,
+      role: string,
+      executorId: string,
+      actor?: EntranceActor,
+    ): PreparationEntry[] {
       if (!isPerformerRole(role)) {
         return [];
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || executorId.trim() !== current.executorId) {
+          return [];
+        }
+        if (current.role === "исполнитель" && !assignmentExists(current.executorId, caseId)) {
+          return [];
+        }
       }
       return loadPreparationEntries(caseId, role, executorId);
     },
 
     /** Возвращает одну запись хода. Нет идентификатора — записи нет. */
-    readPreparationEntry(entryId: string): PreparationEntry | undefined {
-      return loadPreparationEntry(entryId.trim());
+    readPreparationEntry(entryId: string, actor?: EntranceActor): PreparationEntry | undefined {
+      const entry = loadPreparationEntry(entryId.trim());
+      if (!entry) {
+        return undefined;
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || entry.executorId !== current.executorId) {
+          return undefined;
+        }
+        if (current.role === "исполнитель" && !assignmentExists(current.executorId, entry.caseId)) {
+          return undefined;
+        }
+      }
+      return entry;
     },
 
     /**
      * Снимает сигнал следить или расхождение.
      * Пробел и правка этим действием не закрываются: пробел закрывает поздний разбор, правку принимают отдельно.
      */
-    dismissPreparation(entryId: string): DismissPreparationResult {
+    dismissPreparation(entryId: string, actor?: EntranceActor): DismissPreparationResult {
       const entry = loadPreparationEntry(entryId.trim());
       if (!entry) {
         return { ok: false, reason: "missing" };
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || entry.executorId !== current.executorId) {
+          return { ok: false, reason: "forbidden" };
+        }
+        if (current.role === "исполнитель" && !assignmentExists(current.executorId, entry.caseId)) {
+          return { ok: false, reason: "forbidden" };
+        }
       }
       if ((entry.kind !== "watch" && entry.kind !== "divergence") || entry.status !== "open") {
         return { ok: false, reason: "kind" };
@@ -1776,10 +2454,16 @@ ${text}`;
      * Принимает правку в новое досье.
      * Текст слоя дополняется, веса модели не меняются. Уже открытая сессия держит прежнее досье.
      */
-    acceptProposal(entryId: string): AcceptProposalResult {
+    acceptProposal(entryId: string, actor?: EntranceActor): AcceptProposalResult {
       const entry = loadPreparationEntry(entryId.trim());
       if (!entry) {
         return { ok: false, reason: "missing" };
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || current.role !== "руководитель" || entry.executorId !== current.executorId) {
+          return { ok: false, reason: "forbidden" };
+        }
       }
       if (entry.kind !== "proposal" || entry.status !== "open" || (entry.layer !== "material" && entry.layer !== "serviceLayer")) {
         return { ok: false, reason: "kind" };
@@ -1825,7 +2509,17 @@ ${text}`;
     writePreparation(draft: PreparationDraft): WritePreparationResult {
       const caseId = draft.caseId.trim();
       const role = draft.role.trim();
-      const executorId = draft.executorId.trim();
+      let executorId = draft.executorId.trim();
+      if (entranceMode) {
+        if (actorRefused(draft.actor)) {
+          return { ok: false, reason: "forbidden" };
+        }
+        const current = currentActor(draft.actor)!;
+        executorId = current.executorId;
+        if (current.role === "исполнитель" && !assignmentExists(current.executorId, caseId)) {
+          return { ok: false, reason: "forbidden" };
+        }
+      }
       const note = draft.note.trim();
       if (!caseId || !role || !executorId || !note) {
         return { ok: false, reason: "incomplete" };
@@ -1848,9 +2542,23 @@ ${text}`;
     },
 
     /** Возвращает ход подготовки тройки. Заметок ещё нет — записи нет. */
-    readPreparation(caseId: string, role: string, executorId: string): PreparationRecord | undefined {
+    readPreparation(
+      caseId: string,
+      role: string,
+      executorId: string,
+      actor?: EntranceActor,
+    ): PreparationRecord | undefined {
       if (!isPerformerRole(role)) {
         return undefined;
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || executorId.trim() !== current.executorId) {
+          return undefined;
+        }
+        if (current.role === "исполнитель" && !assignmentExists(current.executorId, caseId)) {
+          return undefined;
+        }
       }
       return readPreparationRecord(caseId, role, executorId);
     },
@@ -1859,8 +2567,11 @@ ${text}`;
      * Записывает текст роли установки по ADR-0023.
      * Роль одна из пяти и текст общий для установки. Пишет владелец.
      */
-    saveRoleText(draft: { role: string; text: string; executorId?: string }): SaveRoleTextResult {
-      if (foreignExecutor(draft.executorId)) {
+    saveRoleText(draft: { role: string; text: string; executorId?: string; actor?: EntranceActor }): SaveRoleTextResult {
+      if (actorRefused(draft.actor, ["администратор"])) {
+        return { ok: false, reason: "forbidden" };
+      }
+      if (!entranceMode && foreignExecutor(draft.executorId)) {
         return { ok: false, reason: "forbidden" };
       }
       const role = draft.role.trim();
@@ -1877,7 +2588,10 @@ ${text}`;
     },
 
     /** Текст роли установки. Роль вне каталога и незаполненный текст дают пустую строку. */
-    readRoleText(role: string): string {
+    readRoleText(role: string, actor?: EntranceActor): string {
+      if (entranceMode && !currentActor(actor)) {
+        return "";
+      }
       return readRoleTextValue(role);
     },
 
@@ -1887,7 +2601,13 @@ ${text}`;
      */
     writeRolePreparation(draft: RolePreparationDraft): WriteRolePreparationResult {
       const role = draft.role.trim();
-      const executorId = (draft.executorId ?? OWNER_EXECUTOR_ID).trim();
+      let executorId = (draft.executorId ?? OWNER_EXECUTOR_ID).trim();
+      if (entranceMode) {
+        if (actorRefused(draft.actor)) {
+          return { ok: false, reason: "forbidden" };
+        }
+        executorId = currentActor(draft.actor)!.executorId;
+      }
       const configuration = (draft.configuration ?? "").trim();
       const knowledgeArea = (draft.knowledgeArea ?? "").trim();
       const note = draft.note.trim();
@@ -1916,10 +2636,17 @@ ${text}`;
       configuration: string,
       knowledgeArea: string,
       executorId: string,
+      actor?: EntranceActor,
     ): RolePreparationRecord | undefined {
       const value = role.trim();
       if (!isPerformerRole(value)) {
         return undefined;
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || executorId.trim() !== current.executorId) {
+          return undefined;
+        }
       }
       return readRolePreparationRecord(value, executorId.trim(), configuration.trim(), knowledgeArea.trim());
     },
@@ -1930,10 +2657,17 @@ ${text}`;
       configuration: string,
       knowledgeArea: string,
       executorId: string,
+      actor?: EntranceActor,
     ): RolePreparationEntry[] {
       const value = role.trim();
       if (!isPerformerRole(value)) {
         return [];
+      }
+      if (entranceMode) {
+        const current = currentActor(actor);
+        if (!current || executorId.trim() !== current.executorId) {
+          return [];
+        }
       }
       return readRolePreparationEntriesFrom(value, executorId.trim(), configuration.trim(), knowledgeArea.trim());
     },

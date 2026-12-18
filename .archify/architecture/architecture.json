@@ -10,33 +10,47 @@
     "repository": {
       "url": "https://github.com/firstBitSportivnaya/interview-trainer.git",
       "provider": "github",
-      "revision": "91da71a48bac2484d230eea29f326fa0658ade87"
+      "revision": "393bac8d11cf363ef1b8dec2df6c38236a3867fa"
     }
   },
   "layout": { "mode": "auto" },
   "components": [
     {
-      "id": "browser",
+      "id": "this-computer",
       "type": "frontend",
       "icon": "person",
-      "label": "Браузер",
-      "sublabel": "владелец, 127.0.0.1",
-      "explanation": "Владелец открывает страницы на своей машине. Веб слушает только 127.0.0.1 и пароль не спрашивает.",
+      "label": "Этот компьютер",
+      "sublabel": "127.0.0.1, без пароля",
+      "explanation": "Обычный запуск слушает только 127.0.0.1 и пароль не спрашивает. Сессию ведёт владелец.",
       "sources": [
-        { "path": "src/web.ts", "line": 2256, "end_line": 2276, "label": "слушает 127.0.0.1" },
-        { "path": "src/main.ts", "line": 14, "end_line": 17, "label": "адрес в консоли" }
+        { "path": "src/main.ts", "line": 53, "end_line": 58, "label": "обычный запуск" },
+        { "path": "src/web.ts", "line": 1736, "end_line": 1740, "label": "без пароля" },
+        { "path": "src/web.ts", "line": 1759, "end_line": 1759, "label": "только 127.0.0.1" }
+      ]
+    },
+    {
+      "id": "other-computer",
+      "type": "frontend",
+      "icon": "person",
+      "label": "Другой компьютер",
+      "sublabel": "режим входа, HTTPS",
+      "explanation": "Режим входа пускает другой компьютер только по HTTPS. Без знака входа страница закрыта. Первого администратора заводят на этой машине.",
+      "sources": [
+        { "path": "src/main.ts", "line": 29, "end_line": 47, "label": "флаги режима входа" },
+        { "path": "src/web.ts", "line": 1769, "end_line": 1770, "label": "чужой адрес только HTTPS" },
+        { "path": "src/web.ts", "line": 1686, "end_line": 1712, "label": "логин или отказ" }
       ]
     },
     {
       "id": "web",
       "type": "backend",
       "label": "Веб",
-      "sublabel": "страницы",
-      "explanation": "Страницы — адаптер над ядром. Загрузка файла проекта тоже входит сюда.",
+      "sublabel": "один процесс",
+      "explanation": "Один процесс отдаёт страницы. В режиме входа в ядро уходит вошедшая учётная запись, а не поле формы. Скан и картинка уходят локальному распознавателю.",
       "sources": [
-        { "path": "src/web.ts", "line": 2256, "end_line": 2276, "label": "адаптер ядра" },
-        { "path": "src/web.ts", "line": 1641, "end_line": 1646, "label": "файл проекта" },
-        { "path": "src/main.ts", "line": 14, "end_line": 14, "label": "запуск веба" }
+        { "path": "src/web.ts", "line": 1742, "end_line": 1743, "label": "запуск веба" },
+        { "path": "src/web.ts", "line": 1708, "end_line": 1733, "label": "субъект в ядро" },
+        { "path": "src/web.ts", "line": 242, "end_line": 262, "label": "файл проекта" }
       ]
     },
     {
@@ -44,57 +58,57 @@
       "type": "backend",
       "label": "Ядро",
       "sublabel": "сессия и досье",
-      "explanation": "Ядро хранит проекты и сессии, на ходе ищет фрагмент и зовёт модель ключом этой сессии.",
+      "explanation": "Ядро хранит проекты и сессии. В режиме входа идентификатор исполнителя берётся из учётки. Первый администратор остаётся исполнителем «владелец». Ход ищет фрагмент и зовёт модель ключом установки.",
       "sources": [
-        { "path": "src/trainer.ts", "line": 2077, "end_line": 2083, "label": "открытие ядра" },
-        { "path": "src/trainer.ts", "line": 2376, "end_line": 2386, "label": "вызов по ключу" },
-        { "path": "src/trainer.ts", "line": 2759, "end_line": 2768, "label": "фрагмент хода" }
+        { "path": "src/trainer.ts", "line": 229, "end_line": 237, "label": "режим входа и блокировка" },
+        { "path": "src/trainer.ts", "line": 1933, "end_line": 1938, "label": "субъект сессии" },
+        { "path": "src/trainer.ts", "line": 777, "end_line": 799, "label": "первый администратор" }
       ]
     },
     {
       "id": "store",
       "type": "database",
       "label": "Хранилище",
-      "sublabel": "SQLite",
-      "explanation": "Проекты, досье, сессии и ключи лежат в SQLite на машине владельца. Секрет ключа на диске свёрнут средствами ОС.",
+      "sublabel": "SQLite на установке",
+      "explanation": "Проекты, сессии, ключи и, в режиме входа, учётные записи с живыми входами лежат в SQLite. Второй процесс то же хранилище не открывает, пока жива блокировка.",
       "sources": [
-        { "path": "src/trainer.ts", "line": 13, "end_line": 13, "label": "node:sqlite" },
-        { "path": "src/trainer.ts", "line": 2081, "end_line": 2083, "label": "файл хранилища" },
-        { "path": "src/trainer.ts", "line": 2928, "end_line": 2931, "label": "секрет свёрнут" }
+        { "path": "src/trainer-store.ts", "line": 1243, "end_line": 1255, "label": "файл SQLite" },
+        { "path": "src/trainer-store.ts", "line": 95, "end_line": 110, "label": "учётки и входы" },
+        { "path": "src/trainer-store.ts", "line": 1164, "end_line": 1190, "label": "блокировка процесса" }
       ]
     },
     {
       "id": "fragments",
       "type": "backend",
       "label": "Фрагменты",
-      "sublabel": "e5-small, локально",
-      "explanation": "Веса multilingual-e5-small читаются с диска. Пока файла модели нет, ход идёт без фрагмента и сеть не зовётся. Распознанный текст в индекс не входит.",
+      "sublabel": "e5-small, на установке",
+      "explanation": "Веса multilingual-e5-small читаются с диска. Пока файла модели нет, ход идёт без фрагмента и сеть не зовётся. Шпаргалка и распознанный текст в индекс не входят.",
       "sources": [
-        { "path": "src/embeddings.ts", "line": 91, "end_line": 99, "label": "каталог весов" },
+        { "path": "src/embeddings.ts", "line": 95, "end_line": 100, "label": "каталог весов" },
         { "path": "src/embeddings.ts", "line": 118, "end_line": 122, "label": "только локальные файлы" },
-        { "path": "src/trainer.ts", "line": 2651, "end_line": 2654, "label": "скан не индексируется" }
+        { "path": "src/trainer-fragments.ts", "line": 507, "end_line": 508, "label": "скан и шпаргалка" }
       ]
     },
     {
       "id": "scan",
       "type": "backend",
       "label": "Распознавание",
-      "sublabel": "tesseract, rus",
+      "sublabel": "tesseract, на установке",
       "explanation": "Скан PDF и картинка отдают байты локальному распознавателю. Чужой службе файл не уходит.",
       "sources": [
-        { "path": "src/project-file.ts", "line": 15, "end_line": 19, "label": "чтение вне ядра" },
-        { "path": "src/project-file.ts", "line": 72, "end_line": 76, "label": "pdf и картинка" },
-        { "path": "src/recognize.ts", "line": 54, "end_line": 67, "label": "язык с диска" }
+        { "path": "src/project-file.ts", "line": 16, "end_line": 20, "label": "чтение вне ядра" },
+        { "path": "src/project-file.ts", "line": 79, "end_line": 83, "label": "pdf и картинка" },
+        { "path": "src/recognize.ts", "line": 52, "end_line": 60, "label": "язык с диска" }
       ]
     },
     {
       "id": "model",
       "type": "external",
       "label": "Модель",
-      "sublabel": "ключ сессии",
-      "explanation": "Реплика уходит по протоколу Anthropic или по протоколу, совместимому с OpenAI. Адрес берётся из ключа.",
+      "sublabel": "ключ установки",
+      "explanation": "Реплика уходит по протоколу Anthropic или по протоколу, совместимому с OpenAI. Адрес и ключ берутся из записи установки.",
       "sources": [
-        { "path": "src/model.ts", "line": 91, "end_line": 122, "label": "два протокола" }
+        { "path": "src/model.ts", "line": 96, "end_line": 131, "label": "два протокола" }
       ]
     },
     {
@@ -102,23 +116,24 @@
       "type": "external",
       "label": "Прокси",
       "sublabel": "HTTP, если записан",
-      "explanation": "Один HTTP-прокси на установку. Через него идут вызовы всех ключей, пока он записан.",
+      "explanation": "Один HTTP-прокси на установку. Через него идут вызовы всех ключей, пока он записан. В режиме входа его правит администратор.",
       "sources": [
-        { "path": "src/model.ts", "line": 175, "end_line": 182, "label": "ветка прокси" },
-        { "path": "src/trainer.ts", "line": 2935, "end_line": 2948, "label": "запись прокси" }
+        { "path": "src/model.ts", "line": 242, "end_line": 243, "label": "ветка прокси" },
+        { "path": "src/trainer.ts", "line": 1048, "end_line": 1064, "label": "запись прокси" }
       ]
     }
   ],
   "boundaries": [
     {
       "kind": "region",
-      "label": "Машина владельца",
-      "wraps": ["browser", "web", "core", "store", "fragments", "scan"]
+      "label": "Один процесс",
+      "wraps": ["web", "core", "store", "fragments", "scan"]
     }
   ],
   "connections": [
-    { "id": "browser-web", "from": "browser", "to": "web", "label": "страницы" },
-    { "id": "web-core", "from": "web", "to": "core", "label": "ход" },
+    { "id": "here-web", "from": "this-computer", "to": "web", "label": "обычный запуск" },
+    { "id": "there-web", "from": "other-computer", "to": "web", "label": "HTTPS и вход", "variant": "security" },
+    { "id": "web-core", "from": "web", "to": "core", "label": "ход и субъект" },
     { "id": "web-scan", "from": "web", "to": "scan", "label": "скан или картинка" },
     { "id": "scan-core", "from": "scan", "to": "core", "label": "надпись" },
     { "id": "core-store", "from": "core", "to": "store", "label": "читает и пишет" },
@@ -130,6 +145,15 @@
   "cards": [
     {
       "dot": "cyan",
+      "title": "Вход",
+      "items": [
+        "Обычный запуск не спрашивает пароль",
+        "С другого компьютера только HTTPS",
+        "Администратор, руководитель и исполнитель репетируют за себя"
+      ]
+    },
+    {
+      "dot": "emerald",
       "title": "Досье",
       "items": [
         "Сессия произносит факты утверждённого досье",
@@ -137,11 +161,11 @@
       ]
     },
     {
-      "dot": "emerald",
-      "title": "На машине",
+      "dot": "amber",
+      "title": "На установке",
       "items": [
-        "Шпаргалка проекта в поиск не входит",
-        "Распознанный текст в поиск не входит"
+        "Шпаргалка и распознанный текст в поиск не входят",
+        "Второй процесс в режиме входа хранилище не открывает"
       ]
     }
   ]

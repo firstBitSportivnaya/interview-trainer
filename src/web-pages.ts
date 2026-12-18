@@ -4,15 +4,22 @@ import {
   customerVoices,
   DRAFT_LIMIT,
   PERFORMER_ROLES,
+  type AccountRole,
+  type AccountSummary,
   type ApproveDossierResult,
   type CaseRecord,
+  type ChangePasswordResult,
+  type CreateAccountResult,
   type CustomerRecord,
   type AddSourceFileResult,
+  type DisableAccountResult,
   type NoteUnreadFileResult,
   type DossierLayerName,
   type DossierLayers,
   type DossierRecord,
   type DraftDossierResult,
+  type EntranceActor,
+  type FirstAdministratorResult,
   type KeyDraft,
   type KeySummary,
   type AcceptProposalResult,
@@ -22,6 +29,7 @@ import {
   type DeleteKeyResult,
   type DeleteRecordResult,
   type FinishSessionResult,
+  type OpenEntranceResult,
   type OpenSessionResult,
   type OwnerProfile,
   type PreparationEntry,
@@ -29,6 +37,7 @@ import {
   type RevokeAssignmentResult,
   type SaveCaseResult,
   type SaveKeyResult,
+  type SaveProfileResult,
   type SaveProxyResult,
   type SaveRoleTextResult,
   type SessionRecord,
@@ -41,33 +50,36 @@ import {
 
 /** Ядро, которым веб пользуется тем же путём, что и проверка. */
 export type Trainer = {
-  saveKey(draft: KeyDraft): SaveKeyResult;
-  listKeys(): KeySummary[];
-  saveProxy(draft: { proxyUrl: string }): SaveProxyResult;
-  clearProxy(): { ok: true } | { ok: false; reason: "forbidden" };
-  proxyPreview(): string | undefined;
-  saveCase(draft: { customerName: string; title: string; characters?: string[] }): SaveCaseResult;
-  addCase(draft: { customerId: string; title: string; characters?: string[] }): SaveCaseResult;
-  listCustomers(): CustomerRecord[];
-  listCases(): CaseRecord[];
-  readCase(caseId: string): CaseRecord | undefined;
-  saveProfile(draft: OwnerProfile): void;
-  readProfile(): OwnerProfile;
+  saveKey(draft: KeyDraft & { actor?: EntranceActor }): SaveKeyResult;
+  listKeys(actor?: EntranceActor): KeySummary[];
+  saveProxy(draft: { proxyUrl: string; actor?: EntranceActor }): SaveProxyResult;
+  clearProxy(draft?: { actor?: EntranceActor }): { ok: true } | { ok: false; reason: "forbidden" };
+  proxyPreview(actor?: EntranceActor): string | undefined;
+  saveCase(draft: { customerName: string; title: string; characters?: string[]; actor?: EntranceActor }): SaveCaseResult;
+  addCase(draft: { customerId: string; title: string; characters?: string[]; actor?: EntranceActor }): SaveCaseResult;
+  listCustomers(actor?: EntranceActor): CustomerRecord[];
+  listCases(actor?: EntranceActor): CaseRecord[];
+  readCase(caseId: string, actor?: EntranceActor): CaseRecord | undefined;
+  saveProfile(draft: OwnerProfile & { actor?: EntranceActor }): SaveProfileResult;
+  readProfile(executorId?: string, actor?: EntranceActor): OwnerProfile | undefined;
   addSourceFile(draft: {
     caseId: string;
     name: string;
     layer: string;
     extractedText: string;
+    actor?: EntranceActor;
   }): AddSourceFileResult;
-  noteUnreadFile(draft: { caseId: string; name: string; executorId?: string }): NoteUnreadFileResult;
-  listSourceFiles(caseId: string): SourceFileSummary[];
+  noteUnreadFile(draft: { caseId: string; name: string; executorId?: string; actor?: EntranceActor }): NoteUnreadFileResult;
+  listSourceFiles(caseId: string, actor?: EntranceActor): SourceFileSummary[];
   draftDossier(
-    draft: { caseId: string; keyId: string } & DossierLayers,
+    draft: { caseId: string; keyId: string; actor?: EntranceActor } & DossierLayers,
     onText?: (received: number) => void,
   ): Promise<DraftDossierResult>;
-  approveDossier(draft: { caseId: string; filesRevision?: string } & DossierLayers): ApproveDossierResult;
-  readApprovedDossier(caseId: string): DossierRecord | undefined;
-  readDossier(dossierId: string): DossierRecord | undefined;
+  approveDossier(
+    draft: { caseId: string; filesRevision?: string; actor?: EntranceActor } & DossierLayers,
+  ): ApproveDossierResult;
+  readApprovedDossier(caseId: string, actor?: EntranceActor): DossierRecord | undefined;
+  readDossier(dossierId: string, actor?: EntranceActor): DossierRecord | undefined;
   openSession(draft: {
     caseId: string;
     dossierId: string;
@@ -76,6 +88,7 @@ export type Trainer = {
     role: string;
     executorId: string;
     keyId: string;
+    actor?: EntranceActor;
   }): OpenSessionResult;
   openRoleSession(draft: {
     role: string;
@@ -84,32 +97,63 @@ export type Trainer = {
     mustAsk?: string[];
     executorId: string;
     keyId: string;
+    actor?: EntranceActor;
   }): OpenSessionResult;
-  saveRoleText(draft: { role: string; text: string }): SaveRoleTextResult;
-  readRoleText(role: string): string;
-  readSession(sessionId: string): SessionRecord | undefined;
-  readTranscript(sessionId: string): TranscriptLine[] | undefined;
-  readReview(sessionId: string): ReviewRecord | undefined;
-  finishSession(sessionId: string): Promise<FinishSessionResult>;
-  listSessions(): SessionRecord[];
-  openingQuestion(sessionId: string, signal?: AbortSignal): AsyncIterable<SpeechEvent>;
-  reply(sessionId: string, line: string, signal?: AbortSignal): AsyncIterable<SpeechEvent>;
-  listOpenSessions(): SessionRecord[];
-  setPortfolioSent(caseId: string, sent: boolean): SetPortfolioSentResult;
-  readPreparationEntries(caseId: string, role: string, executorId: string): PreparationEntry[];
-  readPreparationEntry(entryId: string): PreparationEntry | undefined;
-  dismissPreparation(entryId: string): DismissPreparationResult;
-  acceptProposal(entryId: string): AcceptProposalResult;
-  assignExecutor(draft: { executorId: string; caseId: string; actorId?: string }): AssignExecutorResult;
-  revokeAssignment(draft: { executorId: string; caseId: string; actorId?: string }): RevokeAssignmentResult;
-  listUnreadFiles(caseId: string): UnreadFileRecord[];
-  listAssignments(caseId: string): AssignmentRecord[];
-  deleteCustomer(draft: { customerId: string }): DeleteRecordResult;
-  deleteCase(draft: { caseId: string }): DeleteRecordResult;
-  deleteKey(draft: { keyId: string }): DeleteKeyResult;
-  deleteSourceFile(draft: { fileId: string }): DeleteRecordResult;
-  listDossiers(caseId: string): DossierRecord[];
-  deleteDossier(draft: { dossierId: string }): DeleteRecordResult;
+  saveRoleText(draft: { role: string; text: string; actor?: EntranceActor }): SaveRoleTextResult;
+  readRoleText(role: string, actor?: EntranceActor): string;
+  readSession(sessionId: string, actor?: EntranceActor): SessionRecord | undefined;
+  readTranscript(sessionId: string, actor?: EntranceActor): TranscriptLine[] | undefined;
+  readReview(sessionId: string, actor?: EntranceActor): ReviewRecord | undefined;
+  finishSession(sessionId: string, actor?: EntranceActor): Promise<FinishSessionResult>;
+  listSessions(actor?: EntranceActor): SessionRecord[];
+  openingQuestion(sessionId: string, signal?: AbortSignal, actor?: EntranceActor): AsyncIterable<SpeechEvent>;
+  reply(sessionId: string, line: string, signal?: AbortSignal, actor?: EntranceActor): AsyncIterable<SpeechEvent>;
+  listOpenSessions(actor?: EntranceActor): SessionRecord[];
+  setPortfolioSent(caseId: string, sent: boolean, actor?: EntranceActor): SetPortfolioSentResult;
+  readPreparationEntries(
+    caseId: string,
+    role: string,
+    executorId: string,
+    actor?: EntranceActor,
+  ): PreparationEntry[];
+  readPreparationEntry(entryId: string, actor?: EntranceActor): PreparationEntry | undefined;
+  dismissPreparation(entryId: string, actor?: EntranceActor): DismissPreparationResult;
+  acceptProposal(entryId: string, actor?: EntranceActor): AcceptProposalResult;
+  assignExecutor(draft: {
+    executorId: string;
+    caseId: string;
+    actorId?: string;
+    actor?: EntranceActor;
+  }): AssignExecutorResult;
+  revokeAssignment(draft: {
+    executorId: string;
+    caseId: string;
+    actorId?: string;
+    actor?: EntranceActor;
+  }): RevokeAssignmentResult;
+  listUnreadFiles(caseId: string, actor?: EntranceActor): UnreadFileRecord[];
+  listAssignments(caseId: string, actor?: EntranceActor): AssignmentRecord[];
+  deleteCustomer(draft: { customerId: string; actor?: EntranceActor }): DeleteRecordResult;
+  deleteCase(draft: { caseId: string; actor?: EntranceActor }): DeleteRecordResult;
+  deleteKey(draft: { keyId: string; actor?: EntranceActor }): DeleteKeyResult;
+  deleteSourceFile(draft: { fileId: string; actor?: EntranceActor }): DeleteRecordResult;
+  listDossiers(caseId: string, actor?: EntranceActor): DossierRecord[];
+  deleteDossier(draft: { dossierId: string; actor?: EntranceActor }): DeleteRecordResult;
+  hasActingAdministrator(): boolean;
+  inEntranceMode(): boolean;
+  createFirstAdministrator(draft: { login: string; password: string }): FirstAdministratorResult;
+  createAccount(draft: {
+    actor?: EntranceActor;
+    login: string;
+    password: string;
+    role: string;
+  }): CreateAccountResult;
+  changePassword(draft: { actor?: EntranceActor; login: string; password: string }): ChangePasswordResult;
+  disableAccount(draft: { actor?: EntranceActor; login: string }): DisableAccountResult;
+  listAccounts(actor?: EntranceActor): AccountSummary[];
+  openEntrance(draft: { login: string; password: string }): OpenEntranceResult;
+  resumeEntrance(token: string): EntranceActor | undefined;
+  endEntrance(token: string): boolean;
 };
 
 export type CaseAction =
@@ -185,15 +229,17 @@ export const SESSION_ERROR: Record<Exclude<OpenSessionResult, { ok: true }>["rea
   side: "Выберите сторону сессии.",
   open: "Сессия этой тройки уже открыта.",
   assignment: "Назначения на этот проект нет.",
+  forbidden: "Действие недоступно этой учётной записи.",
   character: "Выберите персонажа заказчика.",
   voice: "Выберите голос внутренней команды.",
 };
 
 /** Отказ открыть сессию по роли: роль вне каталога, ключа нет или не заполнено поле. */
-export const ROLE_SESSION_ERROR: Record<"role" | "missing" | "incomplete", string> = {
+export const ROLE_SESSION_ERROR: Record<"role" | "missing" | "incomplete" | "forbidden", string> = {
   role: "Выберите роль исполнителя.",
   missing: "Ключ не найден или его секрет удалён.",
   incomplete: "Заполните роль и ключ.",
+  forbidden: "Действие недоступно этой учётной записи.",
 };
 
 /** Отказ записать текст роли. */
@@ -234,6 +280,7 @@ export function speechFailureText(event: FailureEvent): string {
 export const DRAFT_ERROR: Record<Exclude<DraftDossierResult, { ok: true }>["reason"], string> = {
   incomplete: "Вставьте текст хотя бы одного слоя и выберите ключ. Пустые поля и файлы без текста черновик не собирают.",
   missing: "Проект или ключ не найдены. Черновик не собирался.",
+  forbidden: "Черновик досье собирает руководитель.",
   timeout:
     "Модель не ответила вовремя: пауза между кусками ответа длиннее срока ожидания. Черновик не собран, досье не изменилось.",
   model:
@@ -255,6 +302,32 @@ export const ASSIGNMENT_ERROR: Record<Exclude<AssignExecutorResult, { ok: true }
   incomplete: "Укажите исполнителя.",
   missing: "Назначения на этот проект нет.",
   forbidden: "Назначение записывает владелец.",
+};
+
+/** Отказ операции с людьми установки. */
+export const ACCOUNT_ERROR: Record<
+  Exclude<CreateAccountResult, { ok: true }>["reason"] |
+    Exclude<ChangePasswordResult, { ok: true }>["reason"] |
+    Exclude<DisableAccountResult, { ok: true }>["reason"],
+  string
+> = {
+  forbidden: "Людей ведёт администратор.",
+  incomplete: "Укажите логин.",
+  role: "Выберите роль: администратор, руководитель или исполнитель.",
+  duplicate: "Такой логин уже есть.",
+  password: "Пароль короче 8 знаков.",
+  missing: "Учётная запись не найдена.",
+  lastAdmin: "Последнего действующего администратора отключить нельзя.",
+};
+
+export const BOOTSTRAP_ERROR: Record<
+  Exclude<FirstAdministratorResult, { ok: true }>["reason"],
+  string
+> = {
+  forbidden: "Первый администратор уже заведён. Войдите с ним.",
+  incomplete: "Укажите логин.",
+  duplicate: "Такой логин уже есть.",
+  password: "Пароль короче 8 знаков.",
 };
 
 export const LAYER_LABEL: Record<DossierLayerName, string> = {
@@ -292,7 +365,7 @@ function page(
   title: string,
   body: string,
   section: ShellSection,
-  options?: { crumb?: string; navCurrent?: boolean },
+  options?: { crumb?: string; navCurrent?: boolean; actor?: EntranceActor },
 ): string {
   const current = SHELL_SECTIONS.find((item) => item.id === section) ?? SHELL_SECTIONS[0];
   const crumb = options?.crumb ?? current.label;
@@ -307,6 +380,14 @@ function page(
   const settings = SHELL_SECTIONS.slice(4)
     .map((item, index) => link(item, index + 4))
     .join("");
+  const peopleLink =
+    options?.actor?.role === "администратор"
+      ? `<a href="/people"><span aria-hidden="true">♙</span>Люди</a>`
+      : "";
+  const account = options?.actor
+    ? `<div class="sidebar-bottom"><div class="avatar" aria-hidden="true">${escapeHtml(options.actor.login.slice(0, 1).toUpperCase())}</div><div><strong>${escapeHtml(options.actor.login)}</strong><small>${escapeHtml(options.actor.role)}</small></div></div>
+      <form method="post" action="/logout"><button type="submit">Выйти</button></form>`
+    : `<div class="sidebar-bottom"><div class="avatar" aria-hidden="true">В</div><div><strong>Владелец</strong><small>Локальная установка</small></div></div>`;
   return `<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -456,8 +537,8 @@ function page(
   <div class="shell">
     <aside>
       <p class="brand"><span class="logo" aria-hidden="true">✳</span><span>Тренажёр<small>собеседований</small></span></p>
-      <nav aria-label="Разделы"><span class="nav-title">Рабочее пространство</span>${workspace}<span class="nav-title">Настройки</span>${settings}</nav>
-      <div class="sidebar-bottom"><div class="avatar" aria-hidden="true">В</div><div><strong>Владелец</strong><small>Локальная установка</small></div></div>
+      <nav aria-label="Разделы"><span class="nav-title">Рабочее пространство</span>${workspace}<span class="nav-title">Настройки</span>${settings}${peopleLink}</nav>
+      ${account}
     </aside>
     <div class="workspace">
       <header>
@@ -494,6 +575,123 @@ function notice(error?: string): string {
 /** Отметка об удалении: страница говорит, что именно убрано. */
 function done(text?: string): string {
   return text ? `<p class="status" id="deleted">${escapeHtml(text)}</p>` : "";
+}
+
+/** Страница входа. Единственная страница режима входа без действующего входа. */
+export function renderLogin(error?: string): string {
+  return `<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход</title>
+</head>
+<body>
+  <h1>Вход на установку</h1>
+  ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
+  <form method="post" action="/login">
+    <label>Логин
+      <input name="login" autocomplete="username" required>
+    </label>
+    <label>Пароль
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit" class="primary">Войти</button>
+  </form>
+</body>
+</html>`;
+}
+
+/** Страница первого администратора. Открывается только на этом компьютере до обязательного входа. */
+export function renderBootstrap(error?: string): string {
+  return `<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Первый администратор</title>
+</head>
+<body>
+  <h1>Первый администратор установки</h1>
+  <p>Учётная запись создаётся один раз на этом компьютере. Пароль не короче 8 знаков.</p>
+  ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
+  <form method="post" action="/bootstrap">
+    <label>Логин
+      <input name="login" autocomplete="username" required>
+    </label>
+    <label>Пароль
+      <input name="password" type="password" autocomplete="new-password" required>
+    </label>
+    <button type="submit" class="primary">Завести администратора</button>
+  </form>
+</body>
+</html>`;
+}
+
+/** Страница людей установки. Сверки пароля на странице нет. */
+export function renderPeople(accounts: AccountSummary[], actor: EntranceActor, error?: string): string {
+  const items =
+    accounts.length === 0
+      ? "<p>Учётных записей пока нет.</p>"
+      : `<ul id="accounts">${accounts
+          .map(
+            (account) =>
+              `<li><span>${escapeHtml(account.login)}</span> <span>${escapeHtml(account.role)}</span> <span>${escapeHtml(account.state)}</span> <code>${escapeHtml(account.executorId)}</code></li>`,
+          )
+          .join("")}</ul>`;
+  const roles = (["администратор", "руководитель", "исполнитель"] as const)
+    .map((role) => `<option value="${escapeHtml(role)}">${escapeHtml(role)}</option>`)
+    .join("");
+  return page(
+    "Люди",
+    `${pageHeading("Люди", {
+      eyebrow: "Люди",
+      subtitle: "Учётные записи установки. Пароли после записи не показываются.",
+    })}
+    ${notice(error)}
+    <section class="card">
+      <h2>Учётные записи</h2>
+      ${items}
+    </section>
+    <section class="card sheet">
+      <h2>Завести учётную запись</h2>
+      <form method="post" action="/people">
+        <label>Логин
+          <input name="login" autocomplete="off" required>
+        </label>
+        <label>Пароль
+          <input name="password" type="password" autocomplete="new-password" required>
+        </label>
+        <label>Роль
+          <select name="role" required>${roles}</select>
+        </label>
+        <button type="submit" class="primary">Завести</button>
+      </form>
+    </section>
+    <section class="card sheet">
+      <h2>Сменить пароль</h2>
+      <form method="post" action="/people/password">
+        <label>Логин
+          <input name="login" autocomplete="off" required>
+        </label>
+        <label>Новый пароль
+          <input name="password" type="password" autocomplete="new-password" required>
+        </label>
+        <button type="submit">Сменить пароль</button>
+      </form>
+    </section>
+    <section class="card sheet">
+      <h2>Отключить учётную запись</h2>
+      <form method="post" action="/people/disable">
+        <label>Логин
+          <input name="login" autocomplete="off" required>
+        </label>
+        <button type="submit" class="danger">Отключить</button>
+      </form>
+    </section>`,
+    "profile",
+    { crumb: "Люди", navCurrent: false, actor },
+  );
 }
 
 /**
@@ -547,7 +745,9 @@ export function renderKeys(
   proxyError?: string,
   deleteError?: string,
   deleted?: string,
+  actor?: EntranceActor,
 ): string {
+  const canEdit = !actor || actor.role === "администратор";
   const items =
     keys.length === 0
       ? "<p>Ключей пока нет.</p>"
@@ -555,29 +755,21 @@ export function renderKeys(
           .map((key) => {
             const state = key.secretRemoved
               ? `<span class="status warn">Секрет удалён</span>`
-              : deleteControl({
+              : canEdit
+                ? deleteControl({
                   id: `delete-key-${key.id}`,
                   title: "Удалить ключ",
                   text: `Удалить ключ «${key.modelName}»? Неиспользованный ключ исчезнет целиком. У ключа завершённых сессий секрет удалится, а название останется в их истории. Ключ открытой сессии удалить нельзя.`,
                   action: "/keys/delete",
                   field: { name: "keyId", value: key.id },
                   button: "Удалить ключ",
-                });
+                })
+                : "";
             return `<li><span>${escapeHtml(PROTOCOL_LABEL[key.protocol])}</span> <span>${escapeHtml(key.baseAddress)}</span> <span>${escapeHtml(key.modelName)}</span> <code>${escapeHtml(key.secretPreview)}</code> ${state}</li>`;
           })
           .join("")}</ul>`;
-
-  return page(
-    "Ключи",
-    `${pageHeading("Ключи", {
-      eyebrow: "Ключи",
-      subtitle: "Тренажёр открыт только на этом компьютере и не спрашивает пароль.",
-    })}
-  ${notice(error)}
-  ${notice(deleteError)}
-  ${done(deleted)}
-  <div class="card sheet">
-  <form method="post" action="/keys">
+  const manageForms = canEdit
+    ? `<form method="post" action="/keys">
     <div class="form-grid">
     <label>Протокол
       <select name="protocol" required>
@@ -607,11 +799,25 @@ export function renderKeys(
     </label>
     <button type="submit" class="primary" name="act" value="save">Записать прокси</button>
     <button type="submit" name="act" value="clear">Убрать прокси</button>
-  </form>
+  </form>`
+    : "<p>Ключи и прокси меняет администратор.</p>";
+
+  return page(
+    "Ключи",
+    `${pageHeading("Ключи", {
+      eyebrow: "Ключи",
+      subtitle: installationSubtitle(actor),
+    })}
+  ${notice(error)}
+  ${notice(deleteError)}
+  ${done(deleted)}
+  <div class="card sheet">
+  ${manageForms}
   <h2>Сохранённые</h2>
   ${items}
   </div>`,
     "keys",
+    { actor },
   );
 }
 
@@ -631,24 +837,30 @@ function profileFields(profile: OwnerProfile): string {
 }
 
 /** Страница профиля. Запись уходит на `/profile` и возвращает на эту же страницу. */
-export function renderProfilePage(trainer: Trainer): string {
+export function renderProfilePage(trainer: Trainer, actor?: EntranceActor): string {
+  const profile = trainer.readProfile(actor ? actor.executorId : undefined, actor) ?? {
+    resume: "",
+    portfolio: "",
+    cases: "",
+  };
   return page(
     "Профиль",
-    `${pageHeading("Профиль", { eyebrow: "Профиль", subtitle: "Резюме, портфолио и кейсы одни на владельца и общие для всех проектов." })}
-    <div class="card sheet">${profileFields(trainer.readProfile())}</div>`,
+    `${pageHeading("Профиль", { eyebrow: "Профиль", subtitle: actor ? "Резюме, портфолио и кейсы этой учётной записи." : "Резюме, портфолио и кейсы одни на владельца и общие для всех проектов." })}
+    <div class="card sheet">${profileFields(profile)}</div>`,
     "profile",
+    { actor },
   );
 }
 
 /** Ссылки на сессии. Список сам не открывает последнюю. */
-function sessionLinks(trainer: Trainer, sessions: SessionRecord[]): string {
+function sessionLinks(trainer: Trainer, sessions: SessionRecord[], actor?: EntranceActor): string {
   return `<ul>${sessions
     .map((session) => {
       if (session.kind === "role") {
         const clarification = [session.configuration, session.knowledgeArea].filter(Boolean).join(" · ");
         return `<li><a href="/sessions/${encodeURIComponent(session.id)}">${escapeHtml(session.role)}: ${escapeHtml(clarification || "уточнение не задано")}</a></li>`;
       }
-      const item = trainer.readCase(session.caseId);
+      const item = trainer.readCase(session.caseId, actor);
       const title = item ? `${item.customerName} — ${item.title}` : "Сессия";
       return `<li><a href="/sessions/${encodeURIComponent(session.id)}">${escapeHtml(title)}: ${escapeHtml(session.character)}, ${escapeHtml(session.role)}</a></li>`;
     })
@@ -656,13 +868,13 @@ function sessionLinks(trainer: Trainer, sessions: SessionRecord[]): string {
 }
 
 /** Список сессий установки. Сам не открывает последнюю сессию. */
-export function renderSessionIndex(trainer: Trainer): string {
-  const sessions = trainer.listSessions();
-  const cases = trainer.listCases();
+export function renderSessionIndex(trainer: Trainer, actor?: EntranceActor): string {
+  const sessions = trainer.listSessions(actor);
+  const cases = trainer.listCases(actor);
   const roleSessions = sessions.filter((session) => session.kind === "role");
   const projectSessions = sessions.filter((session) => session.kind === "project");
   const roleItems =
-    roleSessions.length === 0 ? "<p>Сессий по роли пока нет.</p>" : sessionLinks(trainer, roleSessions);
+    roleSessions.length === 0 ? "<p>Сессий по роли пока нет.</p>" : sessionLinks(trainer, roleSessions, actor);
   const projectLinks =
     projectSessions.length === 0 && cases.length > 0
       ? `<ul>${cases
@@ -675,7 +887,7 @@ export function renderSessionIndex(trainer: Trainer): string {
   const projectItems =
     projectSessions.length === 0
       ? `<p>Сессий по проектам пока нет.</p>${projectLinks}`
-      : sessionLinks(trainer, projectSessions);
+      : sessionLinks(trainer, projectSessions, actor);
   return page(
     "Сессия",
     `${pageHeading("Сессия", { eyebrow: "Сессия" })}
@@ -689,17 +901,19 @@ export function renderSessionIndex(trainer: Trainer): string {
       ${projectItems}
     </section>`,
     "session",
+    { actor },
   );
 }
 
 /** Список сессий, у которых уже есть разбор. Сам не открывает последнюю. */
-export function renderReviewIndex(trainer: Trainer): string {
-  const sessions = trainer.listSessions().filter((session) => trainer.readReview(session.id));
-  const items = sessions.length === 0 ? "<p>Разбора пока нет.</p>" : sessionLinks(trainer, sessions);
+export function renderReviewIndex(trainer: Trainer, actor?: EntranceActor): string {
+  const sessions = trainer.listSessions(actor).filter((session) => trainer.readReview(session.id, actor));
+  const items = sessions.length === 0 ? "<p>Разбора пока нет.</p>" : sessionLinks(trainer, sessions, actor);
   return page(
     "Разбор",
     `${pageHeading("Разбор", { eyebrow: "Разбор" })}<div class="card">${items}</div>`,
     "review",
+    { actor },
   );
 }
 
@@ -707,18 +921,25 @@ export function renderReviewIndex(trainer: Trainer): string {
  * Страница сессии по роли: текст каждой роли и открытие новой репетиции.
  * Проект и досье сюда не входят.
  */
-export function renderRoles(trainer: Trainer, error?: string, textError?: string, saved?: string): string {
-  const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
+export function renderRoles(
+  trainer: Trainer,
+  error?: string,
+  textError?: string,
+  saved?: string,
+  actor?: EntranceActor,
+): string {
+  const keys = trainer.listKeys(actor).filter((key) => !key.secretRemoved);
+  const canEditText = !actor || actor.role === "администратор";
   const textForms = PERFORMER_ROLES.map(
     (role, index) => `<details${index === 0 ? " open" : ""}>
       <summary>${escapeHtml(role)}</summary>
-      <form method="post" action="/roles">
+      ${canEditText ? `<form method="post" action="/roles">
         <input type="hidden" name="role" value="${escapeHtml(role)}">
         <label>Текст роли «${escapeHtml(role)}»
-          <textarea name="text">${escapeHtml(trainer.readRoleText(role))}</textarea>
+          <textarea name="text">${escapeHtml(trainer.readRoleText(role, actor))}</textarea>
         </label>
         <button type="submit">Сохранить текст роли «${escapeHtml(role)}»</button>
-      </form>
+      </form>` : `<pre>${escapeHtml(trainer.readRoleText(role, actor))}</pre>`}
     </details>`,
   ).join("");
   const openForm =
@@ -762,7 +983,7 @@ export function renderRoles(trainer: Trainer, error?: string, textError?: string
     ${done(saved)}
     <section class="card">
       <h2>Текст роли</h2>
-      <p>Текст задаёт владелец один раз для каждой роли. Уточнение задаётся при открытии сессии.</p>
+      <p>${canEditText ? "Текст задаёт владелец один раз для каждой роли. Уточнение задаётся при открытии сессии." : "Текст роли ведёт администратор. Уточнение задаётся при открытии сессии."}</p>
       ${textForms}
     </section>
     <section class="card">
@@ -772,26 +993,45 @@ export function renderRoles(trainer: Trainer, error?: string, textError?: string
     </section>
     <p><a href="/sessions">Все сессии</a></p>`,
     "session",
-    { crumb: "Сессия по роли", navCurrent: false },
+    { crumb: "Сессия по роли", navCurrent: false, actor },
   );
 }
 
 /** Постоянные шаги обзора. В ход подготовки и в досье не пишутся. */
 const OVERVIEW_STEPS = ["Создайте проект.", "Сохраните ключ.", "Утвердите досье.", "Откройте сессию."] as const;
 
+const EXECUTOR_OVERVIEW_STEPS = [
+  "Дождитесь назначения на проект.",
+  "Ключ модели хранит установка.",
+  "Дождитесь утверждения досье.",
+  "Откройте сессию.",
+] as const;
+
+function installationSubtitle(actor?: EntranceActor): string {
+  return actor
+    ? "Вход этой учётной записи. Ключи и файлы остаются на установке."
+    : "Тренажёр открыт только на этом компьютере и не спрашивает пароль.";
+}
+
+function overviewSteps(actor?: EntranceActor): readonly string[] {
+  return actor?.role === "исполнитель" ? EXECUTOR_OVERVIEW_STEPS : OVERVIEW_STEPS;
+}
+
 /**
  * Шаги до первой сессии по всей установке.
  * Текущий — первый несделанный. Сессия закрывает список, текущего тогда нет.
  */
-function overviewStepList(trainer: Trainer): string {
+function overviewStepList(trainer: Trainer, actor?: EntranceActor): string {
   const reached = [
-    trainer.listCases().length > 0,
-    trainer.listKeys().some((key) => !key.secretRemoved),
-    trainer.listCases().some((item) => trainer.readApprovedDossier(item.id) !== undefined),
-    trainer.listSessions().length > 0,
+    trainer.listCases(actor).length > 0,
+    trainer.listKeys(actor).some((key) => !key.secretRemoved),
+    trainer
+      .listCases(actor)
+      .some((item) => trainer.readApprovedDossier(item.id, actor) !== undefined),
+    trainer.listSessions(actor).length > 0,
   ];
   const current = reached.indexOf(false);
-  return OVERVIEW_STEPS.map((step, index) => {
+  return overviewSteps(actor).map((step, index) => {
     const state = current === -1 || index < current ? "done" : index === current ? "current" : "";
     const classAttr = state ? ` class="${state}"` : "";
     const currentAttr = state === "current" ? ` aria-current="step"` : "";
@@ -800,10 +1040,10 @@ function overviewStepList(trainer: Trainer): string {
 }
 
 /** Карточка читает проект, досье, голоса заказчика и сессии. Отдельной записи у неё нет. */
-function projectCard(trainer: Trainer, item: CaseRecord): string {
-  const approved = trainer.readApprovedDossier(item.id) !== undefined;
+function projectCard(trainer: Trainer, item: CaseRecord, actor?: EntranceActor): string {
+  const approved = trainer.readApprovedDossier(item.id, actor) !== undefined;
   const voices = customerVoices(item.characters).join(", ");
-  const sessions = trainer.listSessions().filter((session) => session.caseId === item.id).length;
+  const sessions = trainer.listSessions(actor).filter((session) => session.caseId === item.id).length;
   const status = approved
     ? `<span class="status">Досье утверждено</span>`
     : `<span class="status warn">Досье не утверждено</span>`;
@@ -825,21 +1065,21 @@ function projectCard(trainer: Trainer, item: CaseRecord): string {
 }
 
 /** Последняя сессия установки в порядке открытия, любого статуса. Списка сессий эта ссылка не заменяет. */
-function latestSessionBlock(trainer: Trainer): string {
-  const latest = trainer.listSessions().at(-1);
+function latestSessionBlock(trainer: Trainer, actor?: EntranceActor): string {
+  const latest = trainer.listSessions(actor).at(-1);
   if (!latest) {
     return "<p>Сессий пока нет.</p>";
   }
-  const item = latest.kind === "role" ? undefined : trainer.readCase(latest.caseId);
+  const item = latest.kind === "role" ? undefined : trainer.readCase(latest.caseId, actor);
   const title = latest.kind === "role" ? `Сессия по роли: ${latest.role}` : item ? `${item.customerName} — ${item.title}` : "Сессия";
   return `<div class="session-row"><span class="mark" aria-hidden="true">◉</span><a href="/sessions/${encodeURIComponent(latest.id)}">${escapeHtml(title)}: ${escapeHtml(latest.character)}, ${escapeHtml(latest.role)}</a></div>`;
 }
 
 /** Следующий шаг обзора: к сессии, к проекту или к первому проекту. Текст постоянный. */
-function overviewHero(trainer: Trainer): string {
-  const latest = trainer.listSessions().at(-1);
+function overviewHero(trainer: Trainer, actor?: EntranceActor): string {
+  const latest = trainer.listSessions(actor).at(-1);
   if (latest) {
-    const item = latest.kind === "role" ? undefined : trainer.readCase(latest.caseId);
+    const item = latest.kind === "role" ? undefined : trainer.readCase(latest.caseId, actor);
     const title = latest.kind === "role" ? `Сессия по роли: ${latest.role}` : item ? `${item.customerName} — ${item.title}` : "Сессия";
     return `<section class="hero">
       <p class="eyebrow">Следующий шаг</p>
@@ -848,13 +1088,17 @@ function overviewHero(trainer: Trainer): string {
       <a class="primary" href="/sessions/${encodeURIComponent(latest.id)}">Открыть сессию →</a>
     </section>`;
   }
-  const cases = trainer.listCases();
-  const ready = [...cases].reverse().find((item) => trainer.readApprovedDossier(item.id) !== undefined);
+  const cases = trainer.listCases(actor);
+  const ready = [...cases]
+    .reverse()
+    .find((item) => trainer.readApprovedDossier(item.id, actor) !== undefined);
   const target = ready ?? cases.at(-1);
   if (target) {
     const text = ready
       ? "Досье утверждено. Откройте сессию на странице проекта."
-      : "Утвердите досье, чтобы открыть сессию.";
+      : actor?.role === "исполнитель"
+        ? "Дождитесь, пока руководитель утвердит досье."
+        : "Утвердите досье, чтобы открыть сессию.";
     return `<section class="hero">
       <p class="eyebrow">Следующий шаг</p>
       <h2>${escapeHtml(target.title)}</h2>
@@ -862,28 +1106,36 @@ function overviewHero(trainer: Trainer): string {
       <a class="primary" href="${escapeHtml(casePath(target.id))}">Открыть проект →</a>
     </section>`;
   }
+  if (actor?.role === "исполнитель") {
+    return `<section class="hero">
+    <p class="eyebrow">Следующий шаг</p>
+    <h2>Ожидайте назначение</h2>
+    <p>Проект и досье заводит руководитель. Сессию по проекту можно открыть после назначения.</p>
+  </section>`;
+  }
   return `<section class="hero">
     <p class="eyebrow">Следующий шаг</p>
     <h2>Заведите первый проект</h2>
     <p>Заказчик и проект записываются вместе.</p>
-    <button type="button" class="primary" data-open="new-customer">Новый проект</button>
+    ${!actor || actor.role === "руководитель" ? '<button type="button" class="primary" data-open="new-customer">Новый проект</button>' : ""}
   </section>`;
 }
 
 /** Обзор установки: проекты, три шага и путь к последней сессии. */
-export function renderOverview(trainer: Trainer): string {
-  const cases = trainer.listCases();
+export function renderOverview(trainer: Trainer, actor?: EntranceActor): string {
+  const cases = trainer.listCases(actor);
   const projects =
-    cases.length === 0 ? "<p>Проектов пока нет.</p>" : cases.map((item) => projectCard(trainer, item)).join("");
-  const steps = overviewStepList(trainer);
+    cases.length === 0 ? "<p>Проектов пока нет.</p>" : cases.map((item) => projectCard(trainer, item, actor)).join("");
+  const steps = overviewStepList(trainer, actor);
+  const canCreate = !actor || actor.role === "руководитель";
   return page(
     "Обзор",
     `${pageHeading("Обзор", {
       eyebrow: "Обзор",
-      subtitle: "Тренажёр открыт только на этом компьютере и не спрашивает пароль.",
-      actions: `<a href="/cases">Все проекты</a>${firstProjectForm()}`,
+      subtitle: installationSubtitle(actor),
+      actions: `<a href="/cases">Все проекты</a>${canCreate ? firstProjectForm() : ""}`,
     })}
-    ${overviewHero(trainer)}
+    ${overviewHero(trainer, actor)}
     <div class="columns">
       <div class="stack">
         <section class="card">
@@ -892,7 +1144,7 @@ export function renderOverview(trainer: Trainer): string {
         </section>
         <section class="card">
           <h2>Последняя сессия</h2>
-          ${latestSessionBlock(trainer)}
+          ${latestSessionBlock(trainer, actor)}
         </section>
       </div>
       <section class="card">
@@ -902,6 +1154,7 @@ export function renderOverview(trainer: Trainer): string {
       </section>
     </div>`,
     "overview",
+    { actor },
   );
 }
 
@@ -937,9 +1190,16 @@ function firstProjectForm(): string {
     )}`;
 }
 
-export function renderCases(trainer: Trainer, error?: string, deleteError?: string, deleted?: string): string {
-  const customers = trainer.listCustomers();
-  const cases = trainer.listCases();
+export function renderCases(
+  trainer: Trainer,
+  error?: string,
+  deleteError?: string,
+  deleted?: string,
+  actor?: EntranceActor,
+): string {
+  const canEdit = !actor || actor.role === "руководитель";
+  const customers = trainer.listCustomers(actor);
+  const cases = trainer.listCases(actor);
   const items =
     cases.length === 0
       ? "<p>Проектов пока нет.</p>"
@@ -956,18 +1216,18 @@ export function renderCases(trainer: Trainer, error?: string, deleteError?: stri
           .map((customer) => {
             const projects = cases.filter((item) => item.customerId === customer.id).length;
             const count = projects === 0 ? "проектов нет" : `проектов: ${projects}`;
-            return `<li><span>${escapeHtml(customer.name)} — ${escapeHtml(count)}</span> ${deleteControl({
+            return `<li><span>${escapeHtml(customer.name)} — ${escapeHtml(count)}</span> ${canEdit ? deleteControl({
               id: `delete-customer-${customer.id}`,
               title: "Удалить заказчика",
               text: `Удалить заказчика «${customer.name}»? Заказчика с проектами удалить нельзя.`,
               action: "/customers/delete",
               field: { name: "customerId", value: customer.id },
               button: "Удалить заказчика",
-            })}</li>`;
+            }) : ""}</li>`;
           })
           .join("")}</ul>`;
   const addCase =
-    customers.length === 0
+    customers.length === 0 || !canEdit
       ? ""
       : `<button type="button" data-open="new-case">Ещё один проект</button>
         ${shellDialog(
@@ -990,14 +1250,21 @@ export function renderCases(trainer: Trainer, error?: string, deleteError?: stri
           <button type="submit" class="primary">Добавить проект</button>
         </form>`,
         )}`;
-  const noCustomerHint = customers.length === 0 ? "<p>Сначала заведите заказчика.</p>" : "";
+  const noCustomerHint =
+    customers.length === 0
+      ? actor?.role === "исполнитель"
+        ? "<p>Заказчика и проект заводит руководитель.</p>"
+        : "<p>Сначала заведите заказчика.</p>"
+      : "";
 
   return page(
     "Проекты",
     `${pageHeading("Проекты", {
       eyebrow: "Проекты",
-      subtitle: "Заказчик и первый проект заводятся вместе. Следующий проект остаётся у того же заказчика.",
-      actions: `${firstProjectForm()}${addCase}`,
+      subtitle: actor?.role === "исполнитель"
+        ? "Проекты появляются после назначения. Заказчика и проект заводит руководитель."
+        : "Заказчик и первый проект заводятся вместе. Следующий проект остаётся у того же заказчика.",
+      actions: `${canEdit ? firstProjectForm() : ""}${addCase}`,
     })}
     ${noCustomerHint}
     ${notice(error)}
@@ -1013,6 +1280,7 @@ export function renderCases(trainer: Trainer, error?: string, deleteError?: stri
       ${customerItems}
     </section>`,
     "projects",
+    { actor },
   );
 }
 
@@ -1028,8 +1296,8 @@ function layerAreas(layers: DossierLayers): string {
     </label>`;
 }
 
-function projectSessionList(trainer: Trainer, item: CaseRecord): string {
-  const sessions = trainer.listSessions().filter((session) => session.caseId === item.id);
+function projectSessionList(trainer: Trainer, item: CaseRecord, actor?: EntranceActor): string {
+  const sessions = trainer.listSessions(actor).filter((session) => session.caseId === item.id);
   if (sessions.length === 0) {
     return `<p id="project-sessions">Сессий этого проекта пока нет.</p>`;
   }
@@ -1041,8 +1309,14 @@ function projectSessionList(trainer: Trainer, item: CaseRecord): string {
     .join("")}</ul>`;
 }
 
-function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string, layer: DossierLayerName = "material"): string {
-  const dossier = trainer.readApprovedDossier(item.id);
+function approvedBlock(
+  trainer: Trainer,
+  item: CaseRecord,
+  sessionError?: string,
+  layer: DossierLayerName = "material",
+  actor?: EntranceActor,
+): string {
+  const dossier = trainer.readApprovedDossier(item.id, actor);
   if (!dossier) {
     return `<section class="card">
     <h2>Утверждённое досье</h2>
@@ -1050,12 +1324,15 @@ function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string
     <p>Утверждённого досье ещё нет. Сессия не открывается.</p>
   </section>`;
   }
-  const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
+  const keys = trainer.listKeys(actor).filter((key) => !key.secretRemoved);
   const voices = customerVoices(item.characters);
+  const hiddenService = actor?.role === "исполнитель";
+  const shownLayer = hiddenService && layer === "serviceLayer" ? "material" : layer;
   const buttons = (Object.entries(LAYER_LABEL) as [DossierLayerName, string][])
+    .filter(([value]) => !hiddenService || value !== "serviceLayer")
     .map(
       ([value, label]) =>
-        `<button type="submit" name="layer" value="${value}" aria-pressed="${value === layer ? "true" : "false"}">${escapeHtml(label)}</button>`,
+        `<button type="submit" name="layer" value="${value}" aria-pressed="${value === shownLayer ? "true" : "false"}">${escapeHtml(label)}</button>`,
     )
     .join("");
   const form =
@@ -1123,8 +1400,8 @@ function approvedBlock(trainer: Trainer, item: CaseRecord, sessionError?: string
       ${buttons}
     </form>
     <div class="layer-panel">
-      <h3>${escapeHtml(LAYER_LABEL[layer])}</h3>
-      <pre>${escapeHtml(dossier[layer])}</pre>
+      <h3>${escapeHtml(LAYER_LABEL[shownLayer])}</h3>
+      <pre>${escapeHtml(dossier[shownLayer])}</pre>
     </div>
     <p>Сессия читает это досье и держит его до конца. Персонаж заказчика отвечает по материалу проекта.</p>
     <div id="open-session">
@@ -1144,12 +1421,14 @@ const ENTRY_LABEL: Record<PreparationEntry["kind"], string> = {
 };
 
 /** Ход владельца по ролям. Снять можно сигнал и расхождение. Правку можно принять. */
-function preparationBlock(trainer: Trainer, item: CaseRecord): string {
+function preparationBlock(trainer: Trainer, item: CaseRecord, actor?: EntranceActor): string {
   const rows: string[] = [];
+  const executorId = actor ? actor.executorId : "владелец";
   for (const role of PERFORMER_ROLES) {
     const entries = trainer
-      .readPreparationEntries(item.id, role, "владелец")
-      .filter((entry) => entry.status === "open");
+      .readPreparationEntries(item.id, role, executorId, actor)
+      .filter((entry) => entry.status === "open")
+      .filter((entry) => !(actor?.role === "исполнитель" && entry.layer === "serviceLayer"));
     for (const entry of entries) {
       const label = entry.layer === "serviceLayer" ? "Правка служебного слоя" : ENTRY_LABEL[entry.kind];
       const action =
@@ -1159,10 +1438,12 @@ function preparationBlock(trainer: Trainer, item: CaseRecord): string {
               <button type="submit" name="act" value="dismiss">Снять</button>
             </form>`
           : entry.kind === "proposal"
-            ? `<form method="post" action="${escapeHtml(casePath(item.id, "/preparation"))}">
+            ? !actor || actor.role === "руководитель"
+              ? `<form method="post" action="${escapeHtml(casePath(item.id, "/preparation"))}">
               <input type="hidden" name="entryId" value="${escapeHtml(entry.id)}">
               <button type="submit" name="act" value="accept">Принять правку</button>
             </form>`
+              : ""
             : "";
       rows.push(
         `<li><span>${escapeHtml(role)}</span> <span>${escapeHtml(label)}</span> <span>${escapeHtml(entry.text)}</span> ${action}</li>`,
@@ -1209,6 +1490,9 @@ export function sessionFailureText(reason: string | null, detail: string | null,
   }
   if (reason === "secret") {
     return "Секрет ключа не читается. Откройте страницу ключей и запишите секрет заново. Сессия осталась открытой, разбор не записан.";
+  }
+  if (reason === "forbidden") {
+    return "Эта сессия принадлежит другой учётной записи.";
   }
   if (reason !== "model") {
     return undefined;
@@ -1260,7 +1544,12 @@ function unansweredLine(lines: TranscriptLine[]): string {
 }
 
 /** Досье, с которым открыта сессия. Позднее утверждение сюда не подставляется. */
-function sessionBasis(trainer: Trainer, session: SessionRecord, keyLabel: string): string {
+function sessionBasis(
+  trainer: Trainer,
+  session: SessionRecord,
+  keyLabel: string,
+  actor?: EntranceActor,
+): string {
   if (session.kind === "role") {
     const questions =
       session.mustAsk.length === 0
@@ -1279,7 +1568,7 @@ function sessionBasis(trainer: Trainer, session: SessionRecord, keyLabel: string
     <p>${escapeHtml(`Сессия помнит ключ: ${keyLabel}`)}</p>
   </section>`;
   }
-  const dossier = trainer.readDossier(session.dossierId);
+  const dossier = trainer.readDossier(session.dossierId, actor);
   return `<section id="session-basis">
     <h2>Параметры сессии</h2>
     <p class="meta-label">Персонаж</p>
@@ -1320,12 +1609,18 @@ function reviewFactsBlock(review: ReviewRecord): string {
   </section>`;
 }
 
-export function renderSession(trainer: Trainer, session: SessionRecord, error?: string, speechError?: string): string {
+export function renderSession(
+  trainer: Trainer,
+  session: SessionRecord,
+  error?: string,
+  speechError?: string,
+  actor?: EntranceActor,
+): string {
   const roleSession = session.kind === "role";
-  const item = roleSession ? undefined : trainer.readCase(session.caseId);
-  const lines = trainer.readTranscript(session.id) ?? [];
-  const review = trainer.readReview(session.id);
-  const key = trainer.listKeys().find((itemKey) => itemKey.id === session.keyId);
+  const item = roleSession ? undefined : trainer.readCase(session.caseId, actor);
+  const lines = trainer.readTranscript(session.id, actor) ?? [];
+  const review = trainer.readReview(session.id, actor);
+  const key = trainer.listKeys(actor).find((itemKey) => itemKey.id === session.keyId);
   const keyLabel = key ? `${PROTOCOL_LABEL[key.protocol]} — ${key.modelName}` : "ключ сессии не найден";
   const open = session.status === "open";
   const hasQuestion = lines.some((line) => line.kind === "вопрос");
@@ -1380,11 +1675,12 @@ export function renderSession(trainer: Trainer, session: SessionRecord, error?: 
         ${reviewText}
       </section>
       <div class="context card">
-        ${sessionBasis(trainer, session, keyLabel)}
+        ${sessionBasis(trainer, session, keyLabel, actor)}
       </div>
     </div>
     ${open ? sessionScript(session.id, needsOpening, voiceLabel, voiceLetter) : ""}`,
     "session",
+    { actor },
   );
 }
 
@@ -1394,10 +1690,11 @@ function renderSourceFiles(
   item: CaseRecord,
   files: readonly SourceFileSummary[],
   error?: string,
+  actor?: EntranceActor,
 ): string {
   const readNames = new Set(files.map((file) => file.name));
   // Имя в названном слое уже прочитано. Поздняя отметка без текста страницу не перебивает и текст слоя не стирает.
-  const unread = trainer.listUnreadFiles(item.id).filter((file) => !readNames.has(file.name));
+  const unread = trainer.listUnreadFiles(item.id, actor).filter((file) => !readNames.has(file.name));
   const items =
     files.length === 0 && unread.length === 0
       ? "<p>Файлов проекта пока нет.</p>"
@@ -1464,8 +1761,8 @@ function renderSourceFiles(
 }
 
 /** Запись и отзыв назначения. Строку хранит ядро, страница второго списка не заводит. */
-function assignmentBlock(trainer: Trainer, item: CaseRecord, error?: string): string {
-  const assignments = trainer.listAssignments(item.id);
+function assignmentBlock(trainer: Trainer, item: CaseRecord, error?: string, actor?: EntranceActor): string {
+  const assignments = trainer.listAssignments(item.id, actor);
   const items =
     assignments.length === 0
       ? "<p>Назначений пока нет.</p>"
@@ -1473,7 +1770,7 @@ function assignmentBlock(trainer: Trainer, item: CaseRecord, error?: string): st
           .map((assignment) => `<li>${escapeHtml(assignment.executorId)}</li>`)
           .join("")}</ul>`;
   return `<h2>Назначение</h2>
-    <p>Владелец записывает назначение исполнителя на этот проект. Сессию по своему проекту владелец открывает без назначения. Отдельного входа для исполнителя, который не владелец, нет.</p>
+    <p>${actor ? "Руководитель записывает назначение исполнителя на этот проект. Администратор и руководитель открывают сессию проекта без назначения." : "Владелец записывает назначение исполнителя на этот проект. Сессию по своему проекту владелец открывает без назначения. Отдельного входа для исполнителя, который не владелец, нет."}</p>
     ${notice(error)}
     ${items}
     <form method="post" action="${escapeHtml(casePath(item.id, "/assignment"))}">
@@ -1527,15 +1824,15 @@ export function draftFailureText(result: Exclude<DraftDossierResult, { ok: true 
 }
 
 /** Версии досье проекта. Текущую страница не предлагает удалить: ядро её всё равно не отдаст. */
-function dossierVersionsBlock(trainer: Trainer, item: CaseRecord): string {
-  const versions = trainer.listDossiers(item.id);
+function dossierVersionsBlock(trainer: Trainer, item: CaseRecord, actor?: EntranceActor): string {
+  const versions = trainer.listDossiers(item.id, actor);
   if (versions.length === 0) {
     return `<section class="card">
       <h2>Версии досье</h2>
       <p>Утверждённых версий пока нет.</p>
     </section>`;
   }
-  const current = trainer.readApprovedDossier(item.id);
+  const current = trainer.readApprovedDossier(item.id, actor);
   const rows = versions
     .map((version) => {
       const when = version.createdAt ? version.createdAt.slice(0, 16).replace("T", " ") : "версия прежней формы";
@@ -1571,9 +1868,42 @@ export function renderCase(
   layer: DossierLayerName = "material",
   deleteError?: string,
   deleted?: string,
+  actor?: EntranceActor,
 ): string {
-  const keys = trainer.listKeys().filter((key) => !key.secretRemoved);
-  const files = trainer.listSourceFiles(item.id);
+  const canEdit = !actor || actor.role === "руководитель";
+  const keys = trainer.listKeys(actor).filter((key) => !key.secretRemoved);
+  const files = canEdit ? trainer.listSourceFiles(item.id, actor) : [];
+  if (!canEdit) {
+    const openLink =
+      trainer.readApprovedDossier(item.id, actor) !== undefined && keys.length > 0
+        ? `<a class="primary" href="#open-session">Открыть сессию →</a>`
+        : "";
+    return page(
+      item.title,
+      `${pageHeading(`${item.customerName} — ${item.title}`, {
+        eyebrow: "Проекты",
+        subtitle: `Голоса заказчика: ${customerVoices(item.characters).join(", ")}`,
+        actions: openLink,
+      })}
+      ${notice(deleteError)}
+      ${done(deleted)}
+      <div class="columns">
+        <div class="stack">
+          ${approvedBlock(trainer, item, sessionError, layer, actor)}
+          ${preparationBlock(trainer, item, actor)}
+        </div>
+        <div class="stack">
+          <section class="card">
+            <h2>Сессии проекта</h2>
+            ${projectSessionList(trainer, item, actor)}
+          </section>
+        </div>
+      </div>
+      ${notice(error)}`,
+      "projects",
+      { actor },
+    );
+  }
   const draftForm =
     keys.length === 0
       ? `<p><a href="/keys">Сначала сохраните ключ.</a></p>${paste ? layerAreas(paste) : ""}`
@@ -1594,7 +1924,7 @@ export function renderCase(
         ${draftScript()}`;
 
   const openLink =
-    trainer.readApprovedDossier(item.id) !== undefined && keys.length > 0
+    trainer.readApprovedDossier(item.id, actor) !== undefined && keys.length > 0
       ? `<a class="primary" href="#open-session">Открыть сессию →</a>`
       : "";
   return page(
@@ -1608,15 +1938,15 @@ export function renderCase(
     ${done(deleted)}
     <div class="columns">
       <div class="stack">
-        ${approvedBlock(trainer, item, sessionError, layer)}
-        ${dossierVersionsBlock(trainer, item)}
-        ${renderSourceFiles(trainer, item, files, fileError)}
+        ${approvedBlock(trainer, item, sessionError, layer, actor)}
+        ${dossierVersionsBlock(trainer, item, actor)}
+        ${renderSourceFiles(trainer, item, files, fileError, actor)}
       </div>
       <div class="stack">
-        ${preparationBlock(trainer, item)}
+        ${preparationBlock(trainer, item, actor)}
         <section class="card">
           <h2>Сессии проекта</h2>
-          ${projectSessionList(trainer, item)}
+          ${projectSessionList(trainer, item, actor)}
         </section>
       </div>
     </div>
@@ -1643,7 +1973,7 @@ export function renderCase(
       <form method="post" action="${escapeHtml(casePath(item.id, "/portfolio"))}">
         <button type="submit" name="sent" value="${item.portfolioSent ? "0" : "1"}">${item.portfolioSent ? "Снять" : "Поставить"} отметку «портфолио уже отправлено»</button>
       </form>
-      ${assignmentBlock(trainer, item, assignmentError)}
+      ${assignmentBlock(trainer, item, assignmentError, actor)}
       <h2>Удаление проекта</h2>
       <p>Проект без сессий удаляется вместе с файлами, всеми версиями досье, назначениями и ходом подготовки. Проект с открытой или завершённой сессией удалить нельзя: стенограммы и разборы остаются.</p>
       ${deleteControl({
@@ -1655,11 +1985,17 @@ export function renderCase(
       })}
     </section>`,
     "projects",
+    { actor },
   );
 }
 
 /** Страница правки. Утверждение записывает текст из этих полей, не ответ модели сам по себе. */
-export function renderDraft(item: CaseRecord, draft: DossierLayers & { filesRevision?: string }, error?: string): string {
+export function renderDraft(
+  item: CaseRecord,
+  draft: DossierLayers & { filesRevision?: string },
+  error?: string,
+  actor?: EntranceActor,
+): string {
   return page(
     item.title,
     `${pageHeading(`${item.customerName} — ${item.title}`, {
@@ -1675,5 +2011,6 @@ export function renderDraft(item: CaseRecord, draft: DossierLayers & { filesRevi
     </form>
     </div>`,
     "projects",
+    { actor },
   );
 }

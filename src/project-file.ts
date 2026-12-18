@@ -6,6 +6,7 @@ import {
   DOSSIER_LAYER_NAMES,
   type AddSourceFileResult,
   type DossierLayerName,
+  type EntranceActor,
   type NoteUnreadFileResult,
   type SourceFileRecord,
   type SourcePlace,
@@ -38,8 +39,14 @@ type ProjectFileStore = {
     places?: readonly SourcePlace[];
     recognized?: boolean;
     executorId?: string;
+    actor?: EntranceActor;
   }): AddSourceFileResult;
-  noteUnreadFile(draft: { caseId: string; name: string; executorId?: string }): NoteUnreadFileResult;
+  noteUnreadFile(draft: {
+    caseId: string;
+    name: string;
+    executorId?: string;
+    actor?: EntranceActor;
+  }): NoteUnreadFileResult;
 };
 
 /** Каталог установки тот же, что у весов модели: data/models/tesseract. */
@@ -88,7 +95,14 @@ export async function readProjectFile(
  */
 export async function acceptProjectFile(
   store: ProjectFileStore,
-  draft: { caseId: string; name: string; bytes: Uint8Array; layer?: string; executorId?: string },
+  draft: {
+    caseId: string;
+    name: string;
+    bytes: Uint8Array;
+    layer?: string;
+    executorId?: string;
+    actor?: EntranceActor;
+  },
   recognize?: PageRecognizer,
 ): Promise<AcceptProjectFileResult> {
   const name = draft.name.trim();
@@ -99,7 +113,12 @@ export async function acceptProjectFile(
     ? await readProjectFile(name, draft.bytes, recognize)
     : await readProjectFile(name, draft.bytes);
   if (!read.ready) {
-    const noted = store.noteUnreadFile({ caseId: draft.caseId, name, executorId: draft.executorId });
+    const noted = store.noteUnreadFile({
+      caseId: draft.caseId,
+      name,
+      executorId: draft.executorId,
+      ...(draft.actor ? { actor: draft.actor } : {}),
+    });
     if (!noted.ok) {
       return noted;
     }
@@ -117,6 +136,7 @@ export async function acceptProjectFile(
     places: read.places,
     recognized: read.recognized,
     executorId: draft.executorId,
+    ...(draft.actor ? { actor: draft.actor } : {}),
   });
   if (!saved.ok) {
     if (saved.reason === "layer") {

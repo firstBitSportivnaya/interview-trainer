@@ -3,6 +3,55 @@ import type { ModelFailureDetail } from "./model.ts";
 /** Протокол ключа: родной Anthropic или совместимый с OpenAI. */
 export type Protocol = "anthropic" | "openai-compatible";
 
+/** Роль учётной записи установки в режиме входа. */
+export type AccountRole = "администратор" | "руководитель" | "исполнитель";
+
+/** Состояние учётной записи. Последнюю действующую запись администратора не отключают. */
+export type AccountState = "действует" | "отключена";
+
+/** Субъект действия режима входа. Приходит из cookie входа, не из поля формы. */
+export type EntranceActor = {
+  login: string;
+  role: AccountRole;
+  executorId: string;
+};
+
+/** Учётная запись на странице и в ответе. Сверки пароля здесь нет. */
+export type AccountSummary = {
+  login: string;
+  role: AccountRole;
+  state: AccountState;
+  executorId: string;
+};
+
+/** Отказ открыть вход: неверный пароль, неизвестный логин и отключённая запись неразличимы. */
+export type OpenEntranceResult =
+  | { ok: true; token: string; actor: EntranceActor }
+  | { ok: false; reason: "refused" };
+
+/** Отказ завести учётную запись. */
+export type CreateAccountResult =
+  | { ok: true; account: AccountSummary }
+  | { ok: false; reason: "forbidden" | "incomplete" | "role" | "duplicate" | "password" };
+
+/** Отказ первого администратора: он заводится только пока действующих администраторов нет. */
+export type FirstAdministratorResult =
+  | { ok: true; account: AccountSummary }
+  | { ok: false; reason: "forbidden" | "incomplete" | "duplicate" | "password" };
+
+/** Отказ сменить пароль. Короткий пароль прежнюю запись не меняет. */
+export type ChangePasswordResult =
+  | { ok: true }
+  | { ok: false; reason: "forbidden" | "missing" | "password" };
+
+/** Отказ отключить учётную запись по ADR-0026. */
+export type DisableAccountResult =
+  | { ok: true }
+  | { ok: false; reason: "forbidden" | "missing" | "lastAdmin" };
+
+/** Отказ записать профиль: в режиме входа нет субъекта действия. */
+export type SaveProfileResult = { ok: true } | { ok: false; reason: "forbidden" };
+
 /** Четыре поля, из которых владелец собирает ключ. Протокол ещё строка: ядро само решает, годится ли она. */
 export type KeyDraft = {
   protocol: string;
@@ -69,7 +118,7 @@ export type SaveCaseResult =
 /** Отказ поставить отметку «портфолио уже отправлено»: проекта нет. */
 export type SetPortfolioSentResult =
   | { ok: true; caseRecord: CaseRecord }
-  | { ok: false; reason: "missing" };
+  | { ok: false; reason: "missing" | "forbidden" };
 
 /**
  * Профиль исполнителя: резюме, портфолио и кейсы.
@@ -146,7 +195,7 @@ export type AddSourceFileResult =
 /** Отказ собрать черновик. Текст модели в отказ не входит. */
 export type DraftDossierResult =
   | { ok: true; draft: DossierLayers & { filesRevision: string } }
-  | { ok: false; reason: "incomplete" | "missing" | "timeout" | "secret" | "limit" | "shape" }
+  | { ok: false; reason: "incomplete" | "missing" | "forbidden" | "timeout" | "secret" | "limit" | "shape" }
   | { ok: false; reason: "model"; detail?: ModelFailureDetail };
 
 /** Утверждённое досье проекта. Сессия хранит его идентификатор. */
@@ -215,7 +264,7 @@ export type FinishModelDetail = ModelFailureDetail | "empty";
 /** Отказ закончить сессию: её нет, она уже закончена или ключ не ответил. */
 export type FinishSessionResult =
   | { ok: true; session: SessionRecord; review: ReviewRecord }
-  | { ok: false; reason: "missing" | "finished" | "timeout" | "secret" }
+  | { ok: false; reason: "missing" | "finished" | "forbidden" | "timeout" | "secret" }
   | { ok: false; reason: "model"; detail?: FinishModelDetail };
 
 /**
@@ -236,6 +285,7 @@ export type SessionDraft = {
   role: string;
   executorId: string;
   keyId: string;
+  actor?: EntranceActor;
 };
 
 /**
@@ -249,6 +299,7 @@ export type RoleSessionDraft = {
   mustAsk?: readonly string[];
   executorId: string;
   keyId: string;
+  actor?: EntranceActor;
 };
 
 /** Отказ записать текст роли: роль вне каталога или пишет не владелец. */
@@ -295,7 +346,7 @@ export type EmbeddingPort = {
 /** Отказ открыть сессию: тройка уже открыта, записи нет, поле не из каталога или назначения на проект нет. */
 export type OpenSessionResult =
   | { ok: true; session: SessionRecord }
-  | { ok: false; reason: "open" | "missing" | "role" | "side" | "incomplete" | "assignment" };
+  | { ok: false; reason: "open" | "missing" | "role" | "side" | "incomplete" | "assignment" | "forbidden" };
 
 /** Назначение исполнителя на проект. Владельцу отдельной строки нет. */
 export type AssignmentRecord = {
@@ -348,6 +399,7 @@ export type PreparationDraft = {
   role: string;
   executorId: string;
   note: string;
+  actor?: EntranceActor;
 };
 
 /** Ход подготовки сессии по роли: исполнитель, роль и уточнение без проекта. */
@@ -381,17 +433,18 @@ export type RolePreparationDraft = {
   knowledgeArea?: string;
   executorId?: string;
   note: string;
+  actor?: EntranceActor;
 };
 
 /** Отказ дописать ход по роли: роль чужая или заметка пустая. */
 export type WriteRolePreparationResult =
   | { ok: true; preparation: RolePreparationRecord }
-  | { ok: false; reason: "role" | "incomplete" };
+  | { ok: false; reason: "role" | "incomplete" | "forbidden" };
 
 /** Отказ дописать ход: проекта нет, роль чужая или заметка пустая. */
 export type WritePreparationResult =
   | { ok: true; preparation: PreparationRecord }
-  | { ok: false; reason: "missing" | "role" | "incomplete" };
+  | { ok: false; reason: "missing" | "role" | "incomplete" | "forbidden" };
 
 /** Вид записи хода. Пробел закрывает поздний разбор. Сигнал и расхождение снимает владелец. */
 export type PreparationKind = "gap" | "watch" | "divergence" | "line" | "proposal";
@@ -411,12 +464,12 @@ export type PreparationEntry = {
 /** Отказ снять сигнал или расхождение: записи нет либо это не сигнал и не расхождение. */
 export type DismissPreparationResult =
   | { ok: true; entry: PreparationEntry }
-  | { ok: false; reason: "missing" | "kind" };
+  | { ok: false; reason: "missing" | "kind" | "forbidden" };
 
 /** Отказ принять правку: записи нет, это не правка или досье проекта нет. */
 export type AcceptProposalResult =
   | { ok: true; dossier: DossierRecord; entry: PreparationEntry }
-  | { ok: false; reason: "missing" | "kind" };
+  | { ok: false; reason: "missing" | "kind" | "forbidden" };
 
 /** Факты разбора, из которых дописывается ход. Числовой оценки среди них нет. */
 export type ReviewFacts = {
@@ -437,6 +490,38 @@ export const PERFORMER_ROLES = [
 ] as const satisfies readonly PerformerRole[];
 
 export const SIDES = ["заказчик", "внутренняя команда"] as const satisfies readonly Side[];
+
+export const ACCOUNT_ROLES = ["администратор", "руководитель", "исполнитель"] as const satisfies readonly AccountRole[];
+
+export const ACCOUNT_STATES = ["действует", "отключена"] as const satisfies readonly AccountState[];
+
+export const MIN_PASSWORD_LENGTH = 8;
+
+export function isAccountRole(value: string): value is AccountRole {
+  return (ACCOUNT_ROLES as readonly string[]).includes(value);
+}
+
+export function isAccountState(value: string): value is AccountState {
+  return (ACCOUNT_STATES as readonly string[]).includes(value);
+}
+
+/** Логин обрезается по краям и сравнивается точно, с учётом регистра. */
+export function normalizedLogin(value: string): string {
+  return value.trim();
+}
+
+/** Короткий пароль не записывается. Считаются знаки Unicode, не пары UTF-16. */
+export function passwordAccepted(password: string): boolean {
+  return Array.from(password).length >= MIN_PASSWORD_LENGTH;
+}
+
+/** Последнего действующего администратора не отключают. */
+export function disableAllowed(role: AccountRole, state: AccountState, actingAdmins: number): boolean {
+  if (role !== "администратор" || state !== "действует") {
+    return true;
+  }
+  return actingAdmins > 1;
+}
 
 export function isProtocol(value: string): value is Protocol {
   return value === "anthropic" || value === "openai-compatible";

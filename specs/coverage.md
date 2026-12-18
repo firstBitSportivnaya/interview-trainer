@@ -16,9 +16,9 @@
 | 006-web-modularity | Прежние страницы и поток при разрезании веба | T001–T008 отмечены |
 | 007-storage-performance | Перечень файлов проекта без полного текста и мест слайдов, схема 10 | T001–T011 отмечены |
 | 008-page-clarity | Сделанные шаги обзора, блок «Дополнительно», один текст роли | T001–T010 |
-| 009-server-entrance | Вход с другого компьютера: роли, одновременные интервью, один постоянный процесс, HTTPS | T001–T024 не сделаны |
+| 009-server-entrance | Вход с другого компьютера: роли, одновременные интервью, один постоянный процесс, HTTPS | T001–T024 отмечены |
 
-Конституция `.specify/memory/constitution.md`, версия 1.2.0, повторяет ADR-0024 и ADR-0025. Принципы I–V в этих спецификациях не противоречат друг другу.
+Конституция `.specify/memory/constitution.md`, версия 1.3.0: обычный запуск слушает только этот компьютер, режим входа заменён ADR-0026. Принципы I–V в этих спецификациях не противоречат друг другу.
 
 ## Код и тесты
 
@@ -35,7 +35,7 @@
 | `src/character-check.ts`, `src/character-scenarios.ts` | вне сценариев продукта: ручная проверка живой модели | нет отдельной спецификации |
 | `.cursor/hooks/stack-cases.mjs` | вне продукта: журнал уроков агента | `test/stack-cases.test.ts` |
 
-`src/trainer-store.ts` хранит `STORE_VERSION = 10`. Схема 9 описана в `specs/003-dossier-file-versions/data-model.md`. Колонка `text_units` добавлена в `specs/007-storage-performance/data-model.md`.
+`src/trainer-store.ts` хранит `STORE_VERSION = 11`. Схема 9 описана в `specs/003-dossier-file-versions/data-model.md`. Колонка `text_units` добавлена в `specs/007-storage-performance/data-model.md` (схема 10). Учётные записи режима входа — схема 11.
 
 ## ADR
 
