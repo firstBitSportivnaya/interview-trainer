@@ -376,6 +376,10 @@ test("исполнитель открывает сессию проекта то
     { ok: true },
   );
   assert.deepEqual(
+    trainer.assignExecutor({ executorId: "нет-такого", caseId, actor: leader }),
+    { ok: false, reason: "missing" },
+  );
+  assert.deepEqual(
     trainer.assignExecutor({ executorId: executor.executorId, caseId, actor: admin }),
     { ok: false, reason: "forbidden" },
   );
@@ -619,6 +623,19 @@ test("остановка сохраняет учётную запись, вхо�
   assert.ok(reopened.resumeEntrance(logged.token));
 });
 
+test("обычное открытие не пускает режим входа в то же хранилище", () => {
+  const directory = tempDirectory();
+  const ordinary = openTrainer(directory);
+  const shared = openTrainer(directory);
+  opened.push(ordinary, shared);
+  assert.throws(() => openTrainer(directory, undefined, undefined, { entrance: true }), /уже открыто/);
+  shared.close();
+  ordinary.close();
+  const entrance = openTrainer(directory, undefined, undefined, { entrance: true });
+  opened.push(entrance);
+  assert.equal(entrance.inEntranceMode(), true);
+});
+
 test("файл блокировки занимает живой чужой процесс и забирается у мёртвого", async () => {
   const directory = tempDirectory();
   const trainer = startEntrance(directory);
@@ -655,6 +672,13 @@ test("смена пароля сразу делает прежний невер�
     trainer.changePassword({ actor: admin, login: "lead", password: "short" }),
     { ok: false, reason: "password" },
   );
+  assert.deepEqual(
+    trainer.changePassword({ actor: admin, login: "lead", password: "😀😀😀😀" }),
+    { ok: false, reason: "password" },
+  );
+  assert.ok(trainer.changePassword({ actor: admin, login: "lead", password: "12345678" }).ok);
+  assert.ok(trainer.openEntrance({ login: "lead", password: "12345678" }).ok);
+  assert.ok(trainer.changePassword({ actor: admin, login: "lead", password: "leadpass1" }).ok);
   assert.ok(trainer.openEntrance({ login: "lead", password: "leadpass1" }).ok);
   assert.ok(trainer.changePassword({ actor: admin, login: "lead", password: "leadpass2" }).ok);
   assert.deepEqual(trainer.openEntrance({ login: "lead", password: "leadpass1" }), {

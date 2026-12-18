@@ -1,9 +1,13 @@
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   constants,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -1070,30 +1074,120 @@ function processAlive(pid: number): boolean {
   }
 }
 
+function lockBody(): string {
+  return `${process.pid}\n${randomBytes(16).toString("hex")}`;
+}
+
+function lockPid(content: string): number | undefined {
+  const pid = Number.parseInt(content, 10);
+  return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+/** Живой номер в файле блокировки. Нечитаемый файл не забираем. Повторно использованный номер от мёртвого владельца не отличаем. */
+function lockHeld(lockFile: string): boolean {
+  if (!existsSync(lockFile)) {
+    return false;
+  }
+  let content = "";
+  try {
+    content = readFileSync(lockFile, "utf8");
+  } catch {
+    return true;
+  }
+  const pid = lockPid(content);
+  return pid === undefined || processAlive(pid);
+}
+
+function claimLockFile(lockFile: string, body: string): boolean {
+  try {
+    const fd = openSync(lockFile, "wx", 0o600);
+    try {
+      writeFileSync(fd, body);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (code === "EEXIST") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function releaseOwnedLock(lockFile: string, body: string): void {
+  try {
+    if (readFileSync(lockFile, "utf8") !== body) {
+      return;
+    }
+    unlinkSync(lockFile);
+  } catch (error) {
+    if (!isMissingFile(error)) {
+      // Сбой снятия файла блокировки не должен скрывать закрытие хранилища.
+    }
+  }
+}
+
+function ordinaryLockDirectory(databaseFile: string): string {
+  return `${resolve(databaseFile)}.ordinary`;
+}
+
+/** Живое обычное открытие. Мёртвые файлы снимаются, чтобы не держать хранилище после остановки. */
+function ordinaryLockHeld(databaseFile: string): boolean {
+  const directory = ordinaryLockDirectory(databaseFile);
+  if (!existsSync(directory)) {
+    return false;
+  }
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return true;
+  }
+  let held = false;
+  for (const name of names) {
+    const lockFile = join(directory, name);
+    if (lockHeld(lockFile)) {
+      held = true;
+      continue;
+    }
+    try {
+      unlinkSync(lockFile);
+    } catch {
+      held = true;
+    }
+  }
+  return held;
+}
+
 /**
- * Исключительная блокировка хранилища на процесс.
- * Соседний файл блокировки держит номер процесса; мёртвый номер можно забрать.
+ * Исключительная блокировка хранилища на процесс режима входа.
+ * Файл создаётся с флагом wx, чтобы два процесса не прошли проверку оба.
+ * Снятие удаляет только свой текст. Мёртвый номер можно забрать.
  * Набор в памяти ловит второй запуск в том же процессе ещё до чтения файла.
  */
 function acquireStoreLock(databaseFile: string): () => void {
   const absolute = resolve(databaseFile);
-  if (HELD_STORE_LOCKS.has(absolute)) {
+  if (HELD_STORE_LOCKS.has(absolute) || ordinaryLockHeld(absolute)) {
     throw new Error(`Хранилище уже открыто: ${absolute}`);
   }
   const lockFile = `${absolute}.lock`;
-  if (existsSync(lockFile)) {
-    let content = "";
+  if (existsSync(lockFile) && !lockHeld(lockFile)) {
     try {
-      content = readFileSync(lockFile, "utf8").trim();
+      unlinkSync(lockFile);
     } catch {
-      content = "";
-    }
-    const pid = Number.parseInt(content, 10);
-    if (Number.isFinite(pid) && processAlive(pid)) {
-      throw new Error(`Хранилище уже открыто: ${absolute}`);
+      // Повторное создание само ответит отказом, если файл остался.
     }
   }
-  writeFileSync(lockFile, String(process.pid), { encoding: "utf8", mode: 0o600 });
+  const body = lockBody();
+  if (!claimLockFile(lockFile, body)) {
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  if (ordinaryLockHeld(absolute)) {
+    releaseOwnedLock(lockFile, body);
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
   HELD_STORE_LOCKS.add(absolute);
   let released = false;
   return () => {
@@ -1102,14 +1196,28 @@ function acquireStoreLock(databaseFile: string): () => void {
     }
     released = true;
     HELD_STORE_LOCKS.delete(absolute);
-    try {
-      unlinkSync(lockFile);
-    } catch (error) {
-      if (!isMissingFile(error)) {
-        // Сбой снятия файла блокировки не должен скрывать закрытие хранилища.
-      }
-    }
+    releaseOwnedLock(lockFile, body);
   };
+}
+
+/** Обычное открытие отмечает себя и не делит хранилище с режимом входа. Между собой обычные открытия не мешают. */
+function acquireOrdinaryLock(databaseFile: string): () => void {
+  const absolute = resolve(databaseFile);
+  if (HELD_STORE_LOCKS.has(absolute) || storeHeldByLock(absolute)) {
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  const directory = ordinaryLockDirectory(absolute);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const lockFile = join(directory, `${process.pid}-${randomBytes(8).toString("hex")}`);
+  const body = lockBody();
+  if (!claimLockFile(lockFile, body)) {
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  if (storeHeldByLock(absolute)) {
+    releaseOwnedLock(lockFile, body);
+    throw new Error(`Хранилище уже открыто: ${absolute}`);
+  }
+  return () => releaseOwnedLock(lockFile, body);
 }
 
 /** Обычный запуск не заводит свой файл блокировки, но чужую живую блокировку не обходит. */
@@ -1137,10 +1245,7 @@ export function openTrainerStore(directory: string, options?: { exclusive?: bool
   chmodSync(directory, 0o700);
 
   const databaseFile = join(directory, STORE_FILE);
-  if (!options?.exclusive && storeHeldByLock(databaseFile)) {
-    throw new Error(`Хранилище уже открыто: ${resolve(databaseFile)}`);
-  }
-  const releaseStoreLock = options?.exclusive ? acquireStoreLock(databaseFile) : () => {};
+  const releaseStoreLock = options?.exclusive ? acquireStoreLock(databaseFile) : acquireOrdinaryLock(databaseFile);
   let database: DatabaseSync | undefined;
   try {
     const storeExisted = existsSync(databaseFile);

@@ -2708,6 +2708,10 @@ test("две сессии разных людей идут одновремен�
   const firstGate = new Promise<void>((resolve) => {
     releaseFirst = resolve;
   });
+  let firstEntered = (): void => {};
+  const firstEnteredDone = new Promise<void>((resolve) => {
+    firstEntered = resolve;
+  });
   let secondFinished = (): void => {};
   const secondDone = new Promise<void>((resolve) => {
     secondFinished = resolve;
@@ -2716,6 +2720,7 @@ test("две сессии разных людей идут одновремен�
     async *complete(call) {
       const prompt = call.messages[0]?.text ?? "";
       if (prompt.includes("Реплика первого")) {
+        firstEntered();
         await firstGate;
         throw new ModelFailure("model", "busy");
       }
@@ -2762,9 +2767,18 @@ test("две сессии разных людей идут одновремен�
   assert.notEqual(firstSession.id, secondSession.id);
 
   const firstTurn = take(trainer.reply(firstSession.id, "Реплика первого", undefined, prepared.first));
+  await firstEnteredDone;
   const secondTurn = take(trainer.reply(secondSession.id, "Реплика второго", undefined, prepared.second));
-  await secondDone;
-  releaseFirst();
+  try {
+    await Promise.race([
+      secondDone,
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error("Второй ход не начался, пока первый держит модель.")), 1000);
+      }),
+    ]);
+  } finally {
+    releaseFirst();
+  }
   const [firstEvents, secondEvents] = await Promise.all([firstTurn, secondTurn]);
   assert.equal(firstEvents[0]?.kind, "failure");
   assert.equal(firstEvents[0]?.kind === "failure" ? firstEvents[0].detail : undefined, "busy");

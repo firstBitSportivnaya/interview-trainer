@@ -2,9 +2,6 @@ data/
 .env
 *.env
 node_modules/
-dist/
-build/
-*.log
 tmp/
 .cursor/case-inbox.jsonl
 .archify/architecture/architecture.*.json

@@ -146,7 +146,7 @@ async function streamDraft(
       response.end();
       return;
     }
-    sse(response, "page", renderDraft(item, drafted.draft));
+    sse(response, "page", renderDraft(item, drafted.draft, undefined, actor));
     response.end();
   } catch {
     if (!response.writableEnded) {
@@ -504,6 +504,22 @@ function isLoopbackHost(host: string | string[] | undefined): boolean {
   return name === "127.0.0.1" || name === "localhost" || name === "::1";
 }
 
+/** Адрес сокета, а не заголовок Host. 127.0.0.0/8 и ::1 — этот компьютер. */
+export function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) {
+    return false;
+  }
+  const normalized = address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
+  if (normalized === "::1") {
+    return true;
+  }
+  const parts = normalized.split(".");
+  if (parts.length !== 4 || parts[0] !== "127") {
+    return false;
+  }
+  return parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+}
+
 function entranceToken(request: IncomingMessage): string | undefined {
   const header = request.headers.cookie;
   if (!header) {
@@ -810,12 +826,17 @@ function saveProfileForm(
   fields: URLSearchParams,
   actor?: EntranceActor,
 ): void {
-  trainer.saveProfile({
+  const saved = trainer.saveProfile({
     resume: fields.get("resume") ?? "",
     portfolio: fields.get("portfolio") ?? "",
     cases: fields.get("cases") ?? "",
     ...(actor ? { actor } : {}),
   });
+  if (!saved.ok) {
+    response.writeHead(403);
+    response.end();
+    return;
+  }
   redirect(response, "/profile");
 }
 
@@ -1012,7 +1033,11 @@ function savePreparationForm(
       trainer.dismissPreparation(entry.id, actor);
     }
     if (act === "accept") {
-      trainer.acceptProposal(entry.id, actor);
+      const accepted = trainer.acceptProposal(entry.id, actor);
+      if (!accepted.ok) {
+        refuse(request, response, accepted.reason === "forbidden" ? 403 : 404);
+        return;
+      }
     }
   }
   redirect(response, casePath(item.id));
@@ -1130,7 +1155,7 @@ async function draftDossierForm(
     sendHtml(response, renderCase(trainer, item, draftFailureText(drafted, baseAddress), paste, undefined, undefined, undefined, "material", undefined, undefined, actor));
     return;
   }
-  sendHtml(response, renderDraft(item, drafted.draft));
+  sendHtml(response, renderDraft(item, drafted.draft, undefined, actor));
 }
 
 function approveDossierForm(
@@ -1164,7 +1189,7 @@ function approveDossierForm(
       sendHtml(response, renderCase(trainer, item, message, { ...layers, keyId: "" }, undefined, undefined, undefined, "material", undefined, undefined, actor));
       return;
     }
-    sendHtml(response, renderDraft(item, { ...layers, filesRevision }, APPROVE_ERROR[approved.reason]));
+    sendHtml(response, renderDraft(item, { ...layers, filesRevision }, APPROVE_ERROR[approved.reason], actor));
     return;
   }
   redirect(response, casePath(item.id));
@@ -1668,7 +1693,7 @@ async function handle(
     return refuse(request, response, 404);
   }
   if (url.pathname === "/bootstrap") {
-    if (!isLoopbackHost(request.headers.host)) {
+    if (!isLoopbackAddress(request.socket?.remoteAddress) || !isLoopbackHost(request.headers.host)) {
       return refuse(request, response, 403);
     }
     if (request.method === "GET") {
@@ -1686,7 +1711,7 @@ async function handle(
     return refuse(request, response, 401);
   }
   if (url.pathname === "/logout") {
-    if (request.method !== "POST" && request.method !== "GET") {
+    if (request.method !== "POST") {
       return refuse(request, response, 404);
     }
     if (token) {
@@ -1719,12 +1744,27 @@ export function startWeb(trainer: Trainer, port = 0, mode?: InstallationMode): P
 }
 
 /** Слушает сокет. Отказ до listen — отказ обещания, а не синхронный бросок. */
+function remoteHostNamed(hostNames: readonly string[]): boolean {
+  return hostNames.some((item) => {
+    const name = item.trim().toLowerCase();
+    return name.length > 0 && name !== "127.0.0.1" && name !== "localhost" && name !== "::1";
+  });
+}
+
 async function listen(trainer: Trainer, port: number, mode?: InstallationMode): Promise<Server> {
   const entrance = mode !== undefined && mode.server !== false;
+  if (entrance && !trainer.inEntranceMode()) {
+    throw new Error("Режим входа нельзя слушать ядром обычного запуска.");
+  }
   const bindAddress = entrance ? (mode?.bindAddress?.trim() || "127.0.0.1") : "127.0.0.1";
   const certPath = entrance ? (mode?.tls?.certPath?.trim() || undefined) : undefined;
   const keyPath = entrance ? (mode?.tls?.keyPath?.trim() || undefined) : undefined;
-  const hasTls = Boolean(certPath && keyPath);
+  const certSet = Boolean(certPath);
+  const keySet = Boolean(keyPath);
+  if (entrance && certSet !== keySet) {
+    throw new Error("Режим входа принимает сертификат и ключ канала только вместе: чужой адрес слушает только HTTPS.");
+  }
+  const hasTls = certSet && keySet;
   const loopback = bindAddress === "127.0.0.1" || bindAddress === "::1" || bindAddress === "localhost";
   if (entrance && !loopback && !hasTls) {
     throw new Error("Режим входа слушает не этот компьютер только по HTTPS: задайте сертификат и ключ канала.");
@@ -1736,6 +1776,9 @@ async function listen(trainer: Trainer, port: number, mode?: InstallationMode): 
         ? ["127.0.0.1", "localhost"]
         : []
     : [];
+  if (entrance && !loopback && !remoteHostNamed(hostNames)) {
+    throw new Error("Режим входа на чужом адресе требует имя Host не с этого компьютера.");
+  }
   const config: ChannelConfig = { entrance, tls: hasTls, hostNames, listenHost: bindAddress };
   let server: Server;
   const handler = (request: IncomingMessage, response: ServerResponse): void => {

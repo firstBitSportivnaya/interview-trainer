@@ -2,7 +2,7 @@
 
 **Input**: `specs/009-server-entrance/` — plan.md, spec.md, research.md, data-model.md, contracts/entrance.md, quickstart.md
 
-**Issue**: [#200](https://github.com/firstBitSportivnaya/interview-trainer/issues/200). Эта спецификация задачу не закрывает: код режима входа ещё не начат.
+**Issue**: [#200](https://github.com/firstBitSportivnaya/interview-trainer/issues/200). Код режима входа записан: обычный запуск и режим входа расходятся в `src/main.ts`.
 
 **Prerequisites**: plan.md и spec.md. Исследование, данные и контракт уже лежат рядом.
 

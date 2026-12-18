@@ -140,6 +140,7 @@ export type Trainer = {
   listDossiers(caseId: string, actor?: EntranceActor): DossierRecord[];
   deleteDossier(draft: { dossierId: string; actor?: EntranceActor }): DeleteRecordResult;
   hasActingAdministrator(): boolean;
+  inEntranceMode(): boolean;
   createFirstAdministrator(draft: { login: string; password: string }): FirstAdministratorResult;
   createAccount(draft: {
     actor?: EntranceActor;
@@ -805,7 +806,7 @@ export function renderKeys(
     "Ключи",
     `${pageHeading("Ключи", {
       eyebrow: "Ключи",
-      subtitle: "Тренажёр открыт только на этом компьютере и не спрашивает пароль.",
+      subtitle: installationSubtitle(actor),
     })}
   ${notice(error)}
   ${notice(deleteError)}
@@ -844,7 +845,7 @@ export function renderProfilePage(trainer: Trainer, actor?: EntranceActor): stri
   };
   return page(
     "Профиль",
-    `${pageHeading("Профиль", { eyebrow: "Профиль", subtitle: "Резюме, портфолио и кейсы одни на владельца и общие для всех проектов." })}
+    `${pageHeading("Профиль", { eyebrow: "Профиль", subtitle: actor ? "Резюме, портфолио и кейсы этой учётной записи." : "Резюме, портфолио и кейсы одни на владельца и общие для всех проектов." })}
     <div class="card sheet">${profileFields(profile)}</div>`,
     "profile",
     { actor },
@@ -999,6 +1000,23 @@ export function renderRoles(
 /** Постоянные шаги обзора. В ход подготовки и в досье не пишутся. */
 const OVERVIEW_STEPS = ["Создайте проект.", "Сохраните ключ.", "Утвердите досье.", "Откройте сессию."] as const;
 
+const EXECUTOR_OVERVIEW_STEPS = [
+  "Дождитесь назначения на проект.",
+  "Ключ модели хранит установка.",
+  "Дождитесь утверждения досье.",
+  "Откройте сессию.",
+] as const;
+
+function installationSubtitle(actor?: EntranceActor): string {
+  return actor
+    ? "Вход этой учётной записи. Ключи и файлы остаются на установке."
+    : "Тренажёр открыт только на этом компьютере и не спрашивает пароль.";
+}
+
+function overviewSteps(actor?: EntranceActor): readonly string[] {
+  return actor?.role === "исполнитель" ? EXECUTOR_OVERVIEW_STEPS : OVERVIEW_STEPS;
+}
+
 /**
  * Шаги до первой сессии по всей установке.
  * Текущий — первый несделанный. Сессия закрывает список, текущего тогда нет.
@@ -1013,7 +1031,7 @@ function overviewStepList(trainer: Trainer, actor?: EntranceActor): string {
     trainer.listSessions(actor).length > 0,
   ];
   const current = reached.indexOf(false);
-  return OVERVIEW_STEPS.map((step, index) => {
+  return overviewSteps(actor).map((step, index) => {
     const state = current === -1 || index < current ? "done" : index === current ? "current" : "";
     const classAttr = state ? ` class="${state}"` : "";
     const currentAttr = state === "current" ? ` aria-current="step"` : "";
@@ -1078,13 +1096,22 @@ function overviewHero(trainer: Trainer, actor?: EntranceActor): string {
   if (target) {
     const text = ready
       ? "Досье утверждено. Откройте сессию на странице проекта."
-      : "Утвердите досье, чтобы открыть сессию.";
+      : actor?.role === "исполнитель"
+        ? "Дождитесь, пока руководитель утвердит досье."
+        : "Утвердите досье, чтобы открыть сессию.";
     return `<section class="hero">
       <p class="eyebrow">Следующий шаг</p>
       <h2>${escapeHtml(target.title)}</h2>
       <p>${text}</p>
       <a class="primary" href="${escapeHtml(casePath(target.id))}">Открыть проект →</a>
     </section>`;
+  }
+  if (actor?.role === "исполнитель") {
+    return `<section class="hero">
+    <p class="eyebrow">Следующий шаг</p>
+    <h2>Ожидайте назначение</h2>
+    <p>Проект и досье заводит руководитель. Сессию по проекту можно открыть после назначения.</p>
+  </section>`;
   }
   return `<section class="hero">
     <p class="eyebrow">Следующий шаг</p>
@@ -1105,7 +1132,7 @@ export function renderOverview(trainer: Trainer, actor?: EntranceActor): string 
     "Обзор",
     `${pageHeading("Обзор", {
       eyebrow: "Обзор",
-      subtitle: "Тренажёр открыт только на этом компьютере и не спрашивает пароль.",
+      subtitle: installationSubtitle(actor),
       actions: `<a href="/cases">Все проекты</a>${canCreate ? firstProjectForm() : ""}`,
     })}
     ${overviewHero(trainer, actor)}
@@ -1223,13 +1250,20 @@ export function renderCases(
           <button type="submit" class="primary">Добавить проект</button>
         </form>`,
         )}`;
-  const noCustomerHint = customers.length === 0 ? "<p>Сначала заведите заказчика.</p>" : "";
+  const noCustomerHint =
+    customers.length === 0
+      ? actor?.role === "исполнитель"
+        ? "<p>Заказчика и проект заводит руководитель.</p>"
+        : "<p>Сначала заведите заказчика.</p>"
+      : "";
 
   return page(
     "Проекты",
     `${pageHeading("Проекты", {
       eyebrow: "Проекты",
-      subtitle: "Заказчик и первый проект заводятся вместе. Следующий проект остаётся у того же заказчика.",
+      subtitle: actor?.role === "исполнитель"
+        ? "Проекты появляются после назначения. Заказчика и проект заводит руководитель."
+        : "Заказчик и первый проект заводятся вместе. Следующий проект остаётся у того же заказчика.",
       actions: `${canEdit ? firstProjectForm() : ""}${addCase}`,
     })}
     ${noCustomerHint}
@@ -1736,7 +1770,7 @@ function assignmentBlock(trainer: Trainer, item: CaseRecord, error?: string, act
           .map((assignment) => `<li>${escapeHtml(assignment.executorId)}</li>`)
           .join("")}</ul>`;
   return `<h2>Назначение</h2>
-    <p>Владелец записывает назначение исполнителя на этот проект. Сессию по своему проекту владелец открывает без назначения. Отдельного входа для исполнителя, который не владелец, нет.</p>
+    <p>${actor ? "Руководитель записывает назначение исполнителя на этот проект. Администратор и руководитель открывают сессию проекта без назначения." : "Владелец записывает назначение исполнителя на этот проект. Сессию по своему проекту владелец открывает без назначения. Отдельного входа для исполнителя, который не владелец, нет."}</p>
     ${notice(error)}
     ${items}
     <form method="post" action="${escapeHtml(casePath(item.id, "/assignment"))}">
@@ -1956,7 +1990,12 @@ export function renderCase(
 }
 
 /** Страница правки. Утверждение записывает текст из этих полей, не ответ модели сам по себе. */
-export function renderDraft(item: CaseRecord, draft: DossierLayers & { filesRevision?: string }, error?: string): string {
+export function renderDraft(
+  item: CaseRecord,
+  draft: DossierLayers & { filesRevision?: string },
+  error?: string,
+  actor?: EntranceActor,
+): string {
   return page(
     item.title,
     `${pageHeading(`${item.customerName} — ${item.title}`, {
@@ -1972,5 +2011,6 @@ export function renderDraft(item: CaseRecord, draft: DossierLayers & { filesRevi
     </form>
     </div>`,
     "projects",
+    { actor },
   );
 }

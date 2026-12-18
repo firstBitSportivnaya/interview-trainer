@@ -510,9 +510,9 @@ export function normalizedLogin(value: string): string {
   return value.trim();
 }
 
-/** Короткий пароль не записывается. */
+/** Короткий пароль не записывается. Считаются знаки Unicode, не пары UTF-16. */
 export function passwordAccepted(password: string): boolean {
-  return password.length >= MIN_PASSWORD_LENGTH;
+  return Array.from(password).length >= MIN_PASSWORD_LENGTH;
 }
 
 /** Последнего действующего администратора не отключают. */

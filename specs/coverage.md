@@ -35,7 +35,7 @@
 | `src/character-check.ts`, `src/character-scenarios.ts` | вне сценариев продукта: ручная проверка живой модели | нет отдельной спецификации |
 | `.cursor/hooks/stack-cases.mjs` | вне продукта: журнал уроков агента | `test/stack-cases.test.ts` |
 
-`src/trainer-store.ts` хранит `STORE_VERSION = 10`. Схема 9 описана в `specs/003-dossier-file-versions/data-model.md`. Колонка `text_units` добавлена в `specs/007-storage-performance/data-model.md`.
+`src/trainer-store.ts` хранит `STORE_VERSION = 11`. Схема 9 описана в `specs/003-dossier-file-versions/data-model.md`. Колонка `text_units` добавлена в `specs/007-storage-performance/data-model.md` (схема 10). Учётные записи режима входа — схема 11.
 
 ## ADR
 

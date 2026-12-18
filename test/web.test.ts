@@ -11,7 +11,7 @@ import { request as httpsRequest } from "node:https";
 
 import { ABSENT_FACT, DRAFT_LIMIT, openTrainer } from "../src/trainer.ts";
 import { ModelFailure } from "../src/model.ts";
-import { FILE_BODY_LIMIT, startWeb, TEXT_BODY_LIMIT } from "../src/web.ts";
+import { FILE_BODY_LIMIT, isLoopbackAddress, startWeb, TEXT_BODY_LIMIT } from "../src/web.ts";
 import { MODEL_DETAIL_TEXT } from "../src/web-pages.ts";
 import { selfSignedCertificate } from "./entrance-cert.ts";
 import { withoutTime } from "./records.ts";
@@ -383,6 +383,9 @@ test("ошибка записи не останавливает веб", async (
       return "";
     },
     hasActingAdministrator() {
+      return false;
+    },
+    inEntranceMode() {
       return false;
     },
     createFirstAdministrator() {
@@ -5571,6 +5574,31 @@ test("режим входа принимает только имена Host из
     }),
     /HTTPS/,
   );
+  await assert.rejects(
+    startWeb(trainer, 0, {
+      server: true,
+      bindAddress: "192.168.1.10",
+      hostNames: ["127.0.0.1", "localhost"],
+      tls: { certPath: "cert", keyPath: "key" },
+    }),
+    /Host/,
+  );
+  await assert.rejects(
+    startWeb(trainer, 0, {
+      server: true,
+      bindAddress: "127.0.0.1",
+      hostNames: ["127.0.0.1"],
+      tls: { certPath: "только-сертификат" },
+    }),
+    /HTTPS/,
+  );
+  const ordinary = start(tempDirectory());
+  await assert.rejects(startWeb(ordinary, 0, { server: true, bindAddress: "127.0.0.1" }), /обычного запуска/);
+  assert.equal(isLoopbackAddress("127.0.0.1"), true);
+  assert.equal(isLoopbackAddress("::ffff:127.0.0.1"), true);
+  assert.equal(isLoopbackAddress("::1"), true);
+  assert.equal(isLoopbackAddress("203.0.113.8"), false);
+  assert.equal(isLoopbackAddress(undefined), false);
 });
 
 test("HTTPS даёт Secure cookie, проверяет схему Origin и принимает пароль", async () => {

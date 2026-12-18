@@ -233,6 +233,7 @@ export function openTrainer(
   options?: { entrance?: boolean },
 ) {
   const entranceMode = options?.entrance === true;
+  const dummyVerifier = entranceMode ? hashPassword("dummy-verifier-not-a-login") : "";
   const { database, databaseFile, releaseStoreLock } = openTrainerStore(directory, { exclusive: entranceMode });
   const records = trainerRecords(database, databaseFile);
   const {
@@ -763,6 +764,11 @@ export function openTrainer(
   }
 
   return {
+    /** Ядро открыто в режиме входа. Обычный запуск этим флагом не слушает чужой адрес. */
+    inEntranceMode(): boolean {
+      return entranceMode;
+    },
+
     /** Есть ли действующий администратор. Первого администратора заводят, пока их нет. */
     hasActingAdministrator(): boolean {
       return actingAdministrators() > 0;
@@ -945,10 +951,9 @@ export function openTrainer(
         return refused;
       }
       const account = readAccount(login);
-      if (!account || account.state !== "действует") {
-        return refused;
-      }
-      if (!verifyPassword(draft.password, account.secretVerifier)) {
+      const verifier = account?.secretVerifier ?? dummyVerifier;
+      const passwordOk = verifyPassword(draft.password, verifier);
+      if (!account || account.state !== "действует" || !passwordOk) {
         return refused;
       }
       const token = randomBytes(32).toString("hex");
@@ -1839,6 +1844,16 @@ export function openTrainer(
       }
       if (executorId === OWNER_EXECUTOR_ID) {
         return { ok: true };
+      }
+      if (entranceMode) {
+        const account = database
+          .prepare(
+            "SELECT 1 AS found FROM accounts WHERE executor_id = ? AND role = 'исполнитель' AND state = 'действует'",
+          )
+          .get(executorId) as Row | undefined;
+        if (!account) {
+          return { ok: false, reason: "missing" };
+        }
       }
       database
         .prepare("INSERT OR IGNORE INTO assignments (executor_id, case_id) VALUES (?, ?)")

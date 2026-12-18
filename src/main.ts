@@ -48,12 +48,16 @@ if (args.includes("--entrance")) {
   const address = server.address();
   if (address && typeof address === "object") {
     const scheme = certPath && keyPath ? "https" : "http";
-    console.log(`${scheme}://${address.address}:${address.port}`);
+    console.log(`${scheme}://${formatListenHost(address.address)}:${address.port}`);
   }
 } else {
   const server = await startWeb(openTrainer(ownerDirectory, liveModel(), embeddings), 4173);
   const address = server.address();
   if (address && typeof address === "object") {
-    console.log(`http://${address.address}:${address.port}`);
+    console.log(`http://${formatListenHost(address.address)}:${address.port}`);
   }
+}
+
+function formatListenHost(address: string): string {
+  return address.includes(":") ? `[${address}]` : address;
 }
