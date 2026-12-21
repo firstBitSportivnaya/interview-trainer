@@ -523,6 +523,11 @@ export function disableAllowed(role: AccountRole, state: AccountState, actingAdm
   return actingAdmins > 1;
 }
 
+/** Последнего действующего администратора не переводят на другую роль. */
+export function roleChangeAllowed(role: AccountRole, state: AccountState, actingAdmins: number, next: AccountRole): boolean {
+  return next === "администратор" || disableAllowed(role, state, actingAdmins);
+}
+
 export function isProtocol(value: string): value is Protocol {
   return value === "anthropic" || value === "openai-compatible";
 }

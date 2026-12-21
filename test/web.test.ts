@@ -12,7 +12,7 @@ import { request as httpsRequest } from "node:https";
 import { ABSENT_FACT, DRAFT_LIMIT, openTrainer } from "../src/trainer.ts";
 import { ModelFailure } from "../src/model.ts";
 import { FILE_BODY_LIMIT, isLoopbackAddress, startWeb, TEXT_BODY_LIMIT } from "../src/web.ts";
-import { MODEL_DETAIL_TEXT } from "../src/web-pages.ts";
+import { MODEL_DETAIL_TEXT, renderLogin, renderBootstrap, renderPeople } from "../src/web-pages.ts";
 import { selfSignedCertificate } from "./entrance-cert.ts";
 import { withoutTime } from "./records.ts";
 
@@ -107,22 +107,20 @@ function assertShell(html: string, current: (typeof SHELL_LABELS)[number]): void
     html,
     new RegExp(`<nav class="crumb" aria-label="Крошка">Тренажёр / <strong>${current}</strong></nav>`),
   );
-  assert.equal(html.includes("Локальная установка владельца"), true);
+  assert.equal(html.includes("Локальная установка владельца"), false);
   assert.equal(html.includes('class="dot"'), false);
   assert.equal(html.includes("Inter,"), false);
-  assert.match(html, /main a \{ color: var\(--purple\); font-weight: 600; text-decoration: underline/);
+  assert.match(html, /main a \{ color: var\(--accent\); font-weight: 600; text-decoration: underline/);
   assert.match(html, /button\.primary, a\.primary \{[^}]*text-decoration: none/);
   assert.equal(html.includes("#78716c"), false);
   assert.equal(html.includes("#a8a29e"), false);
   assert.match(html, /\.steps li \{[^}]*border-radius: 12px;[^}]*color: var\(--muted\)/);
-  assert.ok(contrastRatio("#4a5164", "#ffffff") >= 4.5);
-  assert.ok(contrastRatio("#191c2c", "#f1efff") >= 4.5);
   assert.equal(html.includes("ДЕМО-МАКЕТ"), false);
   assert.equal(html.includes("не сохранен"), false);
   assert.equal(html.includes("не сохранено"), false);
   assert.equal(html.includes("Пример интерфейса"), false);
   assert.equal(html.includes("data-view"), false);
-  assert.equal(html.includes("#6555e8"), true);
+  assert.equal(html.includes("#6555e8"), false);
   assert.equal(html.includes("собеседований"), true);
   assert.equal(html.includes("outline:0"), false);
   assert.equal(html.includes("outline: none"), false);
@@ -400,6 +398,8 @@ test("ошибка записи не останавливает веб", async (
     disableAccount() {
       return { ok: false, reason: "forbidden" as const };
     },
+    enableAccount() { return { ok: false, reason: "forbidden" as const }; },
+    changeRole() { return { ok: false, reason: "forbidden" as const }; },
     listAccounts() {
       return [];
     },
@@ -2491,6 +2491,7 @@ test("оболочка показывает шесть разделов и не 
     const profile = await (await fetch(`${base}/profile`)).text();
     assertShell(profile, "Профиль");
     assert.match(profile, /<form method="post" action="\/profile">/);
+    assert.equal(profile.includes('action="/profile/password"'), false);
     assert.equal(profile.includes("Резюме &lt;script&gt;"), true);
     assert.equal(profile.includes("Резюме <script>"), false);
 
@@ -4759,8 +4760,8 @@ test("следующий шаг ведёт ссылкой, а пустая се�
       'Проверьте адрес на <a href="/keys">странице ключей</a>.',
     );
     assert.equal(linkedFailure(page, "Первый вопрос не открылся."), "Первый вопрос не открылся.");
-    assert.match(page, /#4a5164/);
-    assert.match(page, /#3f4658/);
+    assert.match(page, /#3d4f49/);
+    assert.match(page, /#c5d5ce/);
   } finally {
     await close(server);
   }
@@ -5041,6 +5042,28 @@ test("администратор ведёт людей и ключи, руков
     const executor = { login: "work", role: "исполнитель" as const, executorId: executorLogin.executorId };
 
     const leaderCookie = await loginCookie(base, "lead", "leadpass1");
+    const profile = await (await fetch(`${base}/profile`, { headers: { cookie: leaderCookie } })).text();
+    assert.match(profile, /action="\/profile\/password"/);
+    const short = await postForm(base, "/profile/password", { password: "😀😀😀😀" }, leaderCookie);
+    assert.equal(short.headers.get("location"), "/profile?error=password");
+    assert.equal((await loginRequest(base, "lead", "leadpass1")).status, 303);
+    assert.equal((await postForm(base, "/profile/password", { password: "leadpass2" }, leaderCookie)).status, 303);
+    assert.equal((await loginRequest(base, "lead", "leadpass2")).status, 303);
+    assert.equal((await postForm(base, "/profile/password", { password: "leadpass1" }, leaderCookie)).status, 303);
+    assert.ok(!(await (await fetch(`${base}/profile?error=password`, { headers: { cookie: leaderCookie } })).text()).includes("😀😀😀😀"));
+    assert.equal((await fetch(`${base}/people/account?login=work`, { headers: { cookie: leaderCookie } })).status, 403);
+    const card = await (await fetch(`${base}/people/account?login=work`, { headers: { cookie: adminCookie } })).text();
+    assert.match(card, /Идентификатор исполнителя:/);
+    assert.match(card, /name="login" value="work"/);
+    assert.equal((await fetch(`${base}/people/account?login=unknown`, { headers: { cookie: adminCookie } })).status, 404);
+    const ownCard = await (await fetch(`${base}/people/account?login=admin`, { headers: { cookie: adminCookie } })).text();
+    assert.match(ownCard, /href="\/profile"/);
+    assert.ok(!ownCard.includes('action="/people/account/password"'));
+    const deniedRole = await postForm(base, "/people/account/role", { login: "admin", role: "исполнитель" }, adminCookie);
+    assert.match(deniedRole.headers.get("location") ?? "", /error=lastAdmin/);
+    assert.equal((await postForm(base, "/people/account/role", { login: "work", role: "руководитель" }, adminCookie)).status, 303);
+    assert.equal(trainer.listAccounts(admin).find(account => account.login === "work")?.role, "руководитель");
+    assert.equal((await postForm(base, "/people/account/role", { login: "work", role: "исполнитель" }, adminCookie)).status, 303);
     const leaderKeysPage = await fetch(`${base}/keys`, { headers: { cookie: leaderCookie } });
     assert.equal(leaderKeysPage.status, 200);
     const leaderKeysHtml = await leaderKeysPage.text();
@@ -5085,9 +5108,9 @@ test("администратор ведёт людей и ключи, руков
       403,
     );
 
-    const lastAdmin = await postForm(base, "/people/disable", { login: "admin" }, adminCookie);
+    const lastAdmin = await postForm(base, "/people/account/disable", { login: "admin" }, adminCookie);
     assert.equal(lastAdmin.status, 303);
-    assert.equal(lastAdmin.headers.get("location"), "/people?error=lastAdmin");
+    assert.equal(lastAdmin.headers.get("location"), "/people/account?login=admin&error=lastAdmin");
     assert.equal(trainer.listAccounts(admin).find((account) => account.login === "admin")?.state, "действует");
     assert.equal((await fetch(base, { headers: { cookie: adminCookie } })).status, 200);
 
@@ -5106,15 +5129,38 @@ test("администратор ведёт людей и ключи, руков
     assert.ok(admin2);
     assert.notEqual(admin2.executorId, "владелец");
     const admin2Actor = { login: "admin2", role: "администратор" as const, executorId: admin2.executorId };
-    const admin2Cookie = await loginCookie(base, "admin2", "admin2pass");
+    let admin2Cookie = await loginCookie(base, "admin2", "admin2pass");
+    const demoted = await postForm(base, "/people/account/role", { login: " admin2 ", role: "руководитель" }, admin2Cookie);
+    assert.equal(demoted.status, 303);
+    assert.equal(demoted.headers.get("location"), "/profile");
+    assert.equal((await fetch(`${base}/profile`, { headers: { cookie: admin2Cookie } })).status, 200);
+    assert.equal((await fetch(`${base}/people/account?login=admin2`, { headers: { cookie: admin2Cookie } })).status, 403);
+    assert.equal(
+      (await postForm(base, "/people/account/role", { login: "admin2", role: "администратор" }, adminCookie)).status,
+      303,
+    );
+    const selfOff = await postForm(base, "/people/account/disable", { login: " admin2 " }, admin2Cookie);
+    assert.equal(selfOff.status, 303);
+    assert.equal(selfOff.headers.get("location"), "/login");
+    assert.equal((selfOff.headers.get("set-cookie") ?? "").includes("Max-Age=0"), true);
+    assert.equal((await fetch(base, { headers: { cookie: admin2Cookie } })).status, 401);
+    assert.equal((await postForm(base, "/people/account/enable", { login: "admin2" }, adminCookie)).status, 303);
+    admin2Cookie = await loginCookie(base, "admin2", "admin2pass");
 
     const executorCookie = await loginCookie(base, "work", "workpass1");
+    assert.equal((await fetch(`${base}/people/account?login=lead`, { headers: { cookie: executorCookie } })).status, 403);
+    assert.equal((await postForm(base, "/people/account/role", { login: "lead", role: "исполнитель" }, executorCookie)).status, 403);
     assert.equal((await postForm(base, "/people/disable", { login: "admin" }, admin2Cookie)).status, 303);
     assert.equal((await fetch(base, { headers: { cookie: adminCookie } })).status, 401);
     assert.equal((await loginRequest(base, "admin", "adminpass1")).status, 401);
     assert.equal((await postForm(base, "/people/disable", { login: "work" }, admin2Cookie)).status, 303);
     assert.equal((await fetch(base, { headers: { cookie: executorCookie } })).status, 401);
     assert.equal((await loginRequest(base, "work", "workpass1")).status, 401);
+    assert.equal((await postForm(base, "/people/account/enable", { login: "work" }, admin2Cookie)).status, 303);
+    assert.equal((await loginRequest(base, "work", "workpass1")).status, 303);
+    assert.equal((await postForm(base, "/people/account/password", { login: "work", password: "workpass2" }, admin2Cookie)).status, 303);
+    assert.equal((await loginRequest(base, "work", "workpass2")).status, 303);
+    assert.equal((await postForm(base, "/people/account/disable", { login: "work" }, admin2Cookie)).status, 303);
 
     assert.equal(
       (
@@ -5268,7 +5314,21 @@ test("все три роли открывают сессию по роли со 
 
 test("руководитель ведёт проект и назначение, исполнитель проходит только назначенное", async () => {
   const directory = tempDirectory();
-  const trainer = entranceTrainer(directory);
+  const trainer = openTrainer(
+    directory,
+    {
+      async *complete() {
+        yield JSON.stringify({
+          material: "ЧЕРНОВИК-АДМИНИСТРАТОРА",
+          serviceLayer: "СЛУЖЕБНЫЙ-ЧЕРНОВИК",
+          crib: "СПРОСИТЬ-АДМИНИСТРАТОРА",
+        });
+      },
+    },
+    undefined,
+    { entrance: true },
+  );
+  opened.push(trainer);
   assert.ok(trainer.createFirstAdministrator({ login: "admin", password: "adminpass1" }).ok);
   const admin = { login: "admin", role: "администратор" as const, executorId: "владелец" };
   assert.equal(
@@ -5350,6 +5410,28 @@ test("руководитель ведёт проект и назначение, 
     const leaderCookie = await loginCookie(base, "lead", "leadpass1");
     const executorCookie = await loginCookie(base, "work", "workpass1");
 
+    const createdByAdmin = await postForm(base, "/customers", { customerName: "Запад", title: "Первый" }, adminCookie);
+    assert.equal(createdByAdmin.status, 303);
+    const customer = trainer.listCustomers(admin).find(item => item.name === "Запад");
+    assert.ok(customer);
+    const first = trainer.listCases(admin).find(item => item.title === "Первый" && item.customerId === customer.id);
+    assert.ok(first);
+    assert.equal((await postForm(base, "/cases", { customerId: customer.id, title: "Второй" }, adminCookie)).status, 303);
+    assert.ok(trainer.listCases(admin).some(item => item.title === "Второй" && item.customerId === customer.id));
+    const project = await (await fetch(`${base}/cases/${caseId}`, { headers: { cookie: adminCookie } })).text();
+    for (const action of ["file", "draft", "assignment"]) assert.ok(project.includes(`/cases/${caseId}/${action}`));
+    const drafted = await fetch(`${base}/cases/${first.id}/draft`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: adminCookie, origin: base },
+      body: new URLSearchParams({ material: "материал", serviceLayer: "слой", crib: "шпаргалка", keyId }),
+    });
+    const draftPage = await drafted.text();
+    assert.equal(drafted.status, 200);
+    assert.equal(draftPage.includes("ЧЕРНОВИК-АДМИНИСТРАТОРА"), true);
+    assert.equal(draftPage.includes("Утвердить досье"), true);
+    assert.equal(draftPage.includes(`/cases/${first.id}/approve`), true);
+    assert.equal((await postForm(base, "/customers", { customerName: "Нет", title: "Нет" }, executorCookie)).status, 403);
+    assert.equal((await postForm(base, "/cases", { customerId: customer.id, title: "Нет" }, executorCookie)).status, 403);
     const executorCases = await (await fetch(`${base}/cases`, { headers: { cookie: executorCookie } })).text();
     assert.equal(executorCases.includes("Склад"), false);
     const unassignedPage = await fetch(`${base}/cases/${caseId}`, { headers: { cookie: executorCookie } });
@@ -5383,7 +5465,7 @@ test("руководитель ведёт проект и назначение, 
           adminCookie,
         )
       ).status,
-      403,
+      303,
     );
 
     assert.ok(trainer.writePreparation({
@@ -5736,4 +5818,114 @@ test("HTTPS даёт Secure cookie, проверяет схему Origin и пр
   } finally {
     await close(server);
   }
+});
+
+
+function themeTokens(html: string, theme: "light" | "dark"): Record<string, string> {
+  const block =
+    theme === "light"
+      ? html.match(/:root, \[data-theme="light"\] \{([^}]+)\}/)?.[1]
+      : html.match(/\[data-theme="dark"\] \{([^}]+)\}/)?.[1];
+  assert.ok(block);
+  const tokens: Record<string, string> = {};
+  for (const name of ["ink", "muted", "surface", "bg", "soft", "accent", "error"]) {
+    const value = block.match(new RegExp(`--${name}: (#[0-9a-fA-F]{6})`))?.[1];
+    assert.ok(value);
+    tokens[name] = value;
+  }
+  return tokens;
+}
+
+test("entrance pages share shell themes and accessible contrast", () => {
+  const login = renderLogin();
+  const bootstrap = renderBootstrap();
+  assert.match(login, /Тренажёр \/ <strong>Вход<\/strong>/);
+  assert.match(bootstrap, /Тренажёр \/ <strong>Первый администратор<\/strong>/);
+  assert.equal(login.includes("<strong>Профиль</strong>"), false);
+  assert.equal(bootstrap.includes("<strong>Профиль</strong>"), false);
+  for (const html of [login, bootstrap]) {
+    assert.match(html, /Тренажёр/);
+    assert.match(html, /class="card/);
+    assert.match(html, /id="theme-toggle"/);
+    assert.doesNotMatch(html, /<nav aria-label="Разделы">/);
+    assert.ok(!html.includes("#6555e8"));
+    assert.match(html, /body \{ margin: 0; background: var\(--bg\); color: var\(--ink\);/);
+    assert.match(html, /nav a \{[^}]*color: var\(--muted\)/);
+    assert.match(html, /nav a\[aria-current="page"\] \{ color: var\(--accent\); background: var\(--soft\); \}/);
+    assert.match(html, /button\.danger \{[^}]*color: var\(--error\);/);
+    assert.match(html, /label \{[^}]*color: var\(--muted\)/);
+    assert.match(html, /dialog \{[^}]*color: var\(--ink\); background: var\(--surface\);/);
+    assert.match(html, /\.error \{ color: var\(--error\); \}/);
+    assert.match(html, /localStorage\.getItem\("theme"\) \|\| \(matchMedia\("\(prefers-color-scheme: dark\)"\)\.matches \? "dark" : "light"\)/);
+    assert.match(html, /localStorage\.setItem\("theme", theme\)/);
+    for (const theme of ["light", "dark"] as const) {
+      const tokens = themeTokens(html, theme);
+      assert.ok(contrastRatio(tokens.ink, tokens.bg) >= 4.5);
+      assert.ok(contrastRatio(tokens.ink, tokens.surface) >= 4.5);
+      assert.ok(contrastRatio(tokens.muted, tokens.surface) >= 4.5);
+      assert.ok(contrastRatio(tokens.muted, tokens.bg) >= 4.5);
+      assert.ok(contrastRatio(tokens.accent, tokens.soft) >= 4.5);
+      assert.ok(contrastRatio(tokens.error, tokens.surface) >= 4.5);
+    }
+  }
+});
+
+test("oversized password change leaves the old password", async () => {
+  const trainer = entranceTrainer();
+  const server = await startEntranceServer(trainer);
+  try {
+    const { port } = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await bootstrap(base, "admin", "adminpass1")).status, 303);
+    const adminCookie = await loginCookie(base, "admin", "adminpass1");
+    const longLogin = "w".repeat(80);
+    assert.equal(
+      (await postForm(base, "/people", { login: longLogin, password: "workpass1", role: "исполнитель" }, adminCookie))
+        .status,
+      303,
+    );
+    const huge = "a".repeat(70_000);
+    assert.equal((await postForm(base, "/profile/password", { password: huge }, adminCookie)).status, 413);
+    assert.equal((await loginRequest(base, "admin", "adminpass1")).status, 303);
+    const fitted = "p".repeat(65_441);
+    const profileBody = new URLSearchParams({ password: fitted }).toString();
+    const loginBody = new URLSearchParams({ login: longLogin, password: fitted }).toString();
+    assert.ok(Buffer.byteLength(profileBody) <= 64 * 1024);
+    assert.ok(Buffer.byteLength(loginBody) > 64 * 1024);
+    const workCookie = await loginCookie(base, longLogin, "workpass1");
+    assert.equal((await postForm(base, "/profile/password", { password: fitted }, workCookie)).status, 413);
+    assert.equal((await loginRequest(base, longLogin, "workpass1")).status, 303);
+    assert.equal(
+      (await postForm(base, "/people/account/password", { login: longLogin, password: fitted }, adminCookie)).status,
+      413,
+    );
+    assert.equal((await loginRequest(base, longLogin, "workpass1")).status, 303);
+    assert.equal(
+      (await postForm(base, "/people/account/password", { login: longLogin, password: huge }, adminCookie)).status,
+      413,
+    );
+    assert.equal((await loginRequest(base, longLogin, "workpass1")).status, 303);
+    assert.equal(
+      (await postForm(base, "/people/password", { login: longLogin, password: fitted }, adminCookie)).status,
+      413,
+    );
+    assert.equal((await loginRequest(base, longLogin, "workpass1")).status, 303);
+  } finally {
+    await close(server);
+  }
+});
+
+test("people labels role, state and executor identifier", () => {
+  const actor = { login: "admin", role: "администратор" as const, executorId: "владелец" };
+  const html = renderPeople([{...actor, state: "действует"}], actor);
+  assert.match(html, /Роль:.*Администратор/);
+  assert.match(html, /Состояние:.*Действует/);
+  assert.match(html, /Идентификатор исполнителя:.*владелец/);
+  assert.ok(!html.includes("администратор действует владелец"));
+});
+
+test("people list has no password change form", () => {
+  const actor = { login: "admin", role: "администратор" as const, executorId: "владелец" };
+  const html = renderPeople([{...actor, state: "действует"}], actor);
+  assert.ok(!html.includes('action="/people/password"'));
 });

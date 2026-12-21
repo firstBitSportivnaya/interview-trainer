@@ -240,6 +240,7 @@ test("администратор ведёт людей, последнего а�
 
   const openedAdmin = trainer.openEntrance({ login: "admin", password: "adminpass1" });
   assert.ok(openedAdmin.ok);
+  assert.deepEqual(trainer.changeRole({ actor: admin, login: "admin", role: "исполнитель" }), { ok: false, reason: "lastAdmin" });
   assert.deepEqual(trainer.disableAccount({ actor: admin, login: "admin" }), {
     ok: false,
     reason: "lastAdmin",
@@ -270,6 +271,9 @@ test("администратор ведёт людей, последнего а�
     actor: executor,
   });
   assert.ok(roleSession.ok);
+  assert.deepEqual(trainer.changeRole({ actor: secondAdmin, login: "work", role: "руководитель" }), { ok: true });
+  assert.deepEqual(trainer.changeRole({ actor: secondAdmin, login: "work", role: "исполнитель" }), { ok: true });
+  assert.equal(trainer.readSession(roleSession.session.id, executor)?.id, roleSession.session.id);
   const openedExecutor = trainer.openEntrance({ login: "work", password: "workpass1" });
   assert.ok(openedExecutor.ok);
   assert.deepEqual(trainer.disableAccount({ actor: secondAdmin, login: "work" }), { ok: true });
@@ -278,6 +282,10 @@ test("администратор ведёт людей, последнего а�
     ok: false,
     reason: "refused",
   });
+  assert.deepEqual(trainer.enableAccount({ actor: secondAdmin, login: "work" }), { ok: true });
+  assert.equal(trainer.listAccounts(secondAdmin).find((item) => item.login === "work")?.state, "действует");
+  assert.ok(trainer.openEntrance({ login: "work", password: "workpass1" }).ok);
+  assert.deepEqual(trainer.disableAccount({ actor: secondAdmin, login: "work" }), { ok: true });
 
   const database = new DatabaseSync(join(prepared.directory, "store.sqlite"), { readOnly: true });
   try {
@@ -305,10 +313,9 @@ test("администратор ведёт людей, последнего а�
     ok: false,
     reason: "forbidden",
   });
-  assert.deepEqual(trainer.changePassword({ actor: leader, login: "lead", password: "password2" }), {
-    ok: false,
-    reason: "forbidden",
-  });
+  assert.deepEqual(trainer.changePassword({ actor: leader, login: "lead", password: "password2" }), { ok: true });
+  assert.ok(trainer.openEntrance({ login: "lead", password: "password2" }).ok);
+  assert.deepEqual(trainer.changePassword({ actor: leader, login: "work", password: "password2" }), { ok: false, reason: "forbidden" });
   assert.deepEqual(trainer.disableAccount({ actor: leader, login: "work" }), {
     ok: false,
     reason: "forbidden",
@@ -381,7 +388,7 @@ test("исполнитель открывает сессию проекта то
   );
   assert.deepEqual(
     trainer.assignExecutor({ executorId: executor.executorId, caseId, actor: admin }),
-    { ok: false, reason: "forbidden" },
+    { ok: true },
   );
   assert.deepEqual(
     trainer.assignExecutor({ executorId: executor.executorId, caseId, actor: executor }),
@@ -449,23 +456,10 @@ test("исполнитель не меняет досье, проект и кл�
   );
   assert.equal(trainer.readApprovedDossier(caseId, leader)?.material, "Склад принимает паллеты.");
   assert.deepEqual(
-    trainer.approveDossier({
-      caseId,
-      material: "ДОСЬЕ АДМИНИСТРАТОРА",
-      serviceLayer: "",
-      crib: "",
-      actor: admin,
-    }),
-    { ok: false, reason: "forbidden" },
-  );
-  assert.deepEqual(
     trainer.saveCase({ customerName: "Юг", title: "Касса", actor: executor }),
     { ok: false, reason: "forbidden" },
   );
-  assert.deepEqual(
-    trainer.saveCase({ customerName: "Юг", title: "Касса", actor: admin }),
-    { ok: false, reason: "forbidden" },
-  );
+  assert.ok(trainer.saveCase({ customerName: "Юг", title: "Касса", actor: admin }).ok);
   assert.deepEqual(
     trainer.addSourceFile({
       caseId,

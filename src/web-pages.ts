@@ -149,6 +149,8 @@ export type Trainer = {
     role: string;
   }): CreateAccountResult;
   changePassword(draft: { actor?: EntranceActor; login: string; password: string }): ChangePasswordResult;
+  changeRole(draft: { actor?: EntranceActor; login: string; role: string }): DisableAccountResult | { ok: false; reason: "role" };
+  enableAccount(draft: { actor?: EntranceActor; login: string }): DisableAccountResult;
   disableAccount(draft: { actor?: EntranceActor; login: string }): DisableAccountResult;
   listAccounts(actor?: EntranceActor): AccountSummary[];
   openEntrance(draft: { login: string; password: string }): OpenEntranceResult;
@@ -317,7 +319,7 @@ export const ACCOUNT_ERROR: Record<
   duplicate: "Такой логин уже есть.",
   password: "Пароль короче 8 знаков.",
   missing: "Учётная запись не найдена.",
-  lastAdmin: "Последнего действующего администратора отключить нельзя.",
+  lastAdmin: "Последнего действующего администратора нельзя отключить и нельзя перевести на другую роль.",
 };
 
 export const BOOTSTRAP_ERROR: Record<
@@ -365,7 +367,7 @@ function page(
   title: string,
   body: string,
   section: ShellSection,
-  options?: { crumb?: string; navCurrent?: boolean; actor?: EntranceActor },
+  options?: { crumb?: string; navCurrent?: boolean; actor?: EntranceActor; public?: boolean },
 ): string {
   const current = SHELL_SECTIONS.find((item) => item.id === section) ?? SHELL_SECTIONS[0];
   const crumb = options?.crumb ?? current.label;
@@ -392,10 +394,14 @@ function page(
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <script>
+    try { document.documentElement.dataset.theme = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch { document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; }
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
   <style>
-    :root { --bg: #f5f6fa; --ink: #191c2c; --muted: #4a5164; --line: #e8eaf1; --purple: #6555e8; --purple-dark: #5140d4; --soft: #f1efff; --shadow: 0 6px 25px #28284a08; }
+    :root, [data-theme="light"] { --error: #9f1239; --bg: #f3f6f4; --ink: #1a2421; --muted: #3d4f49; --line: #d9e3de; --accent: #0f6e62; --accent-dark: #0b564d; --soft: #e5f3ef; --surface: #ffffff; --on-accent: #ffffff; --shadow: 0 6px 25px #28284a08; }
+    [data-theme="dark"] { --error: #ffabb8; --bg: #121916; --ink: #e7f0ec; --muted: #c5d5ce; --line: #2a3833; --accent: #3dbeb0; --accent-dark: #2a9d90; --soft: #1c2e29; --surface: #1a2420; --on-accent: #121916; }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
     button, input, select, textarea { font: inherit; }
@@ -404,51 +410,51 @@ function page(
     input:focus-visible,
     select:focus-visible,
     textarea:focus-visible,
-    a:focus-visible { outline: 3px solid var(--purple); outline-offset: 2px; }
+    a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
     .shell { min-height: 100vh; display: grid; grid-template-columns: 242px minmax(0, 1fr); }
-    aside { position: sticky; top: 0; height: 100vh; overflow: auto; background: #fff; border-right: 1px solid var(--line); padding: 27px 16px 20px; display: flex; flex-direction: column; gap: 32px; }
+    aside { position: sticky; top: 0; height: 100vh; overflow: auto; background: var(--surface); border-right: 1px solid var(--line); padding: 27px 16px 20px; display: flex; flex-direction: column; gap: 32px; }
     .brand { display: flex; align-items: center; gap: 11px; margin: 0; padding: 0 9px; font-size: 15px; font-weight: 800; line-height: 1.25; }
-    .logo { height: 37px; width: 37px; display: grid; place-items: center; background: var(--purple); color: #fff; border-radius: 12px; font-size: 20px; }
-    .brand small { display: block; font-size: 11px; color: #4a5164; font-weight: 500; margin-top: 3px; }
-    .nav-title { color: #4a5164; font-size: 10px; font-weight: 800; letter-spacing: 0.11em; text-transform: uppercase; padding: 0 12px; margin: 18px 0 10px; }
+    .logo { height: 37px; width: 37px; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); border-radius: 12px; font-size: 20px; }
+    .brand small { display: block; font-size: 11px; color: var(--muted); font-weight: 500; margin-top: 3px; }
+    .nav-title { color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: 0.11em; text-transform: uppercase; padding: 0 12px; margin: 18px 0 10px; }
     nav .nav-title:first-child { margin-top: 0; }
     aside nav { display: grid; gap: 4px; }
     .crumb { display: block; }
-    nav a { display: flex; align-items: center; gap: 12px; text-decoration: none; border-radius: 10px; color: #3f4658; padding: 11px 12px; font-weight: 600; }
-    nav a:hover { background: #f7f7fb; }
-    nav a[aria-current="page"] { color: var(--purple); background: var(--soft); }
+    nav a { display: flex; align-items: center; gap: 12px; text-decoration: none; border-radius: 10px; color: var(--muted); padding: 11px 12px; font-weight: 600; }
+    nav a:hover { background: var(--soft); }
+    nav a[aria-current="page"] { color: var(--accent); background: var(--soft); }
     nav a span[aria-hidden="true"] { font-size: 18px; width: 20px; text-align: center; }
-    dialog { width: min(32rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); border: 1px solid var(--line); border-radius: 16px; padding: 24px; color: var(--ink); }
+    dialog { width: min(32rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); border: 1px solid var(--line); border-radius: 16px; padding: 24px; color: var(--ink); background: var(--surface); }
     dialog::backdrop { background: #191c2c66; }
     .sidebar-bottom { margin-top: auto; border-top: 1px solid var(--line); padding: 19px 9px 0; display: flex; align-items: center; gap: 10px; }
-    .avatar { width: 35px; height: 35px; background: #e8e5ff; color: #6150ce; border-radius: 12px; display: grid; place-items: center; font-weight: 800; }
+    .avatar { width: 35px; height: 35px; background: var(--soft); color: var(--accent); border-radius: 12px; display: grid; place-items: center; font-weight: 800; }
     .sidebar-bottom small { display: block; color: var(--muted); font-weight: 500; }
     .workspace { min-width: 0; }
-    header { min-height: 76px; background: #fff; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 44px; }
-    .crumb { margin: 0; color: #4a5164; }
-    .crumb strong { color: #565c70; font-weight: 600; }
+    header { min-height: 76px; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 44px; }
+    .crumb { margin: 0; color: var(--muted); }
+    .crumb strong { color: var(--muted); font-weight: 600; }
     .local { margin: 0; color: var(--muted); font-size: 12px; }
     main { max-width: 1450px; margin: auto; padding: 36px 44px 60px; }
-    .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 24px; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 24px; }
     h1 { margin: 5px 0 3px; font-size: 29px; letter-spacing: -0.045em; line-height: 1.2; }
     h2 { font-size: 16px; letter-spacing: -0.02em; }
-    main a { color: var(--purple); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+    main a { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
     .actions a, a.primary { text-decoration: none; font-weight: 700; }
     .heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 22px; }
     .heading h1 { margin: 5px 0 3px; }
-    .eyebrow { margin: 0; color: var(--purple); font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+    .eyebrow { margin: 0; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
     .lede { margin: 0; color: var(--muted); }
     .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .actions a, .actions button { margin-top: 0; text-decoration: none; }
-    .actions a { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: #4d5265; padding: 10px 15px; font-weight: 700; }
-    label { display: block; margin: 15px 0; color: #4e5467; font-weight: 700; font-size: 12px; }
-    input, select, textarea { display: block; width: 100%; margin-top: 7px; border: 1px solid #e4e5ef; background: #fff; border-radius: 10px; padding: 11px 12px; color: var(--ink); font-weight: 400; }
+    .actions a { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 10px 15px; font-weight: 700; }
+    label { display: block; margin: 15px 0; color: var(--muted); font-weight: 700; font-size: 12px; }
+    input, select, textarea { display: block; width: 100%; margin-top: 7px; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 11px 12px; color: var(--ink); font-weight: 400; }
     textarea { min-height: 100px; resize: vertical; }
-    button { margin-top: 0.5rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: #4d5265; padding: 10px 15px; font-weight: 700; }
-    button.danger { border-color: #fecdd3; color: #9f1239; }
-    button:hover, .actions a:hover { border-color: #c8c3f4; }
-    button.primary, a.primary { display: inline-flex; align-items: center; background: var(--purple); border: 1px solid var(--purple); border-radius: 10px; color: #fff; padding: 10px 15px; text-decoration: none; font-weight: 700; }
-    button.primary:hover, a.primary:hover { background: var(--purple-dark); color: #fff; }
+    button { margin-top: 0.5rem; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 10px 15px; font-weight: 700; }
+    button.danger { border-color: #fecdd3; color: var(--error); }
+    button:hover, .actions a:hover { border-color: var(--accent); }
+    button.primary, a.primary { display: inline-flex; align-items: center; background: var(--accent); border: 1px solid var(--accent); border-radius: 10px; color: var(--on-accent); padding: 10px 15px; text-decoration: none; font-weight: 700; }
+    button.primary:hover, a.primary:hover { background: var(--accent-dark); color: var(--on-accent); }
     .sheet { max-width: 760px; }
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
     .columns { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(16rem, 0.8fr); gap: 28px; align-items: start; }
@@ -463,25 +469,25 @@ function page(
     .project-top > div { flex: 1; min-width: 10rem; }
     .project-top .status { margin-left: auto; }
     .meta-row { display: flex; flex-wrap: wrap; gap: 8px 32px; }
-    .project-top .mark, .session-row .mark { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--soft); color: var(--purple); }
+    .project-top .mark, .session-row .mark { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--soft); color: var(--accent); }
     .meta-label { display: block; color: var(--muted); font-size: 12px; font-weight: 700; }
     .meta-val { font-weight: 700; }
     .session-row { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
     .how-start { display: grid; gap: 0; }
     .how-start li { display: flex; gap: 12px; align-items: center; margin: 0; padding: 12px 0; border: none; border-top: 1px solid var(--line); background: transparent; color: var(--ink); }
-    .step-num { color: var(--purple); font-weight: 800; font-variant-numeric: tabular-nums; }
+    .step-num { color: var(--accent); font-weight: 800; font-variant-numeric: tabular-nums; }
     details { margin-top: 16px; }
     summary { cursor: pointer; font-weight: 700; }
     form[aria-label="Слои досье"] { display: flex; flex-wrap: wrap; gap: 6px; }
     form[aria-label="Слои досье"] button { background: transparent; border-color: transparent; color: var(--muted); }
-    form[aria-label="Слои досье"] button[aria-pressed="true"] { background: var(--soft); color: var(--purple); }
-    .layer-panel { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #fafafb; }
+    form[aria-label="Слои досье"] button[aria-pressed="true"] { background: var(--soft); color: var(--accent); }
+    .layer-panel { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
     .chat-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(16rem, 0.8fr); gap: 28px; align-items: start; }
     ol#transcript { list-style: none; padding: 0; margin: 0; }
     .message { display: flex; gap: 10px; max-width: 80%; margin: 12px 0; }
     .message.mine { margin-left: auto; flex-direction: row-reverse; }
-    .message .avatar { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--soft); color: var(--purple); font-weight: 800; }
-    .bubble { background: #f4f5f8; border-radius: 14px; padding: 10px 14px; min-width: 0; overflow-wrap: anywhere; }
+    .message .avatar { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--soft); color: var(--accent); font-weight: 800; }
+    .bubble { background: var(--surface); border-radius: 14px; padding: 10px 14px; min-width: 0; overflow-wrap: anywhere; }
     .message.mine .bubble { background: var(--soft); }
     .who { display: block; font-size: 12px; font-weight: 700; color: var(--muted); }
     .chat-form form { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--line); border-radius: 14px; padding: 8px; }
@@ -491,16 +497,16 @@ function page(
     .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
     .modal-head h2 { margin: 0; }
     button.close { border: none; background: transparent; font-size: 20px; line-height: 1; padding: 4px 8px; }
-    .error { color: #9f1239; }
+    .error { color: var(--error); }
     li { margin: 0.4rem 0; }
     pre, #live { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-width: 100%; }
     .layers { list-style: none; padding: 0; margin: 1rem 0; }
     .layers li { display: grid; gap: 0.15rem; margin: 0; padding: 0.75rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .layers .meta { color: var(--muted); }
     .steps { list-style: none; display: flex; gap: 0.5rem; padding: 0; margin: 0.4rem 0 0.8rem; }
-    .steps li { flex: 1; margin: 0; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--muted); }
-    .steps li.done { color: var(--ink); border-color: var(--line); background: #fff; }
-    .steps li.current { color: var(--ink); border-color: var(--purple); background: var(--soft); }
+    .steps li { flex: 1; margin: 0; padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--muted); }
+    .steps li.done { color: var(--ink); border-color: var(--line); background: var(--surface); }
+    .steps li.current { color: var(--ink); border-color: var(--accent); background: var(--soft); }
     .steps li.bad { color: #9f1239; border-color: #fecdd3; background: #fff1f2; }
     ol.steps.how-start { display: grid; }
     ol.steps.how-start li { flex: none; display: flex; gap: 12px; align-items: center; border: none; border-top: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--ink); }
@@ -537,13 +543,13 @@ function page(
   <div class="shell">
     <aside>
       <p class="brand"><span class="logo" aria-hidden="true">✳</span><span>Тренажёр<small>собеседований</small></span></p>
-      <nav aria-label="Разделы"><span class="nav-title">Рабочее пространство</span>${workspace}<span class="nav-title">Настройки</span>${settings}${peopleLink}</nav>
-      ${account}
+      ${options?.public ? "" : `<nav aria-label="Разделы"><span class="nav-title">Рабочее пространство</span>${workspace}<span class="nav-title">Настройки</span>${settings}${peopleLink}</nav>
+      ${account}`}
     </aside>
     <div class="workspace">
       <header>
         <nav class="crumb" aria-label="Крошка">Тренажёр / <strong>${escapeHtml(crumb)}</strong></nav>
-        <p class="local">Локальная установка владельца</p>
+        <button type="button" id="theme-toggle" aria-label="Сменить тему">Светлая / тёмная тема</button>
       </header>
       <main>
         ${body}
@@ -551,6 +557,14 @@ function page(
     </div>
   </div>
   <script>
+    document.getElementById("theme-toggle")?.addEventListener("click", () => {
+      const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = theme;
+      try { localStorage.setItem("theme", theme); } catch {}
+    });
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", event => {
+      try { if (!localStorage.getItem("theme")) document.documentElement.dataset.theme = event.matches ? "dark" : "light"; } catch {}
+    });
     for (const opener of document.querySelectorAll("[data-open]")) {
       opener.addEventListener("click", () => {
         const dialog = document.getElementById(opener.getAttribute("data-open") ?? "");
@@ -579,53 +593,30 @@ function done(text?: string): string {
 
 /** Страница входа. Единственная страница режима входа без действующего входа. */
 export function renderLogin(error?: string): string {
-  return `<!DOCTYPE html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Вход</title>
-</head>
-<body>
-  <h1>Вход на установку</h1>
-  ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
-  <form method="post" action="/login">
-    <label>Логин
-      <input name="login" autocomplete="username" required>
-    </label>
-    <label>Пароль
-      <input name="password" type="password" autocomplete="current-password" required>
-    </label>
-    <button type="submit" class="primary">Войти</button>
-  </form>
-</body>
-</html>`;
+  return page("Вход", `<section class="card sheet"><h1>Вход на установку</h1>
+    ${notice(error)}
+    <form method="post" action="/login">
+      <label>Логин<input name="login" autocomplete="username" required></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="primary">Войти</button>
+    </form></section>`, "profile", { public: true, crumb: "Вход" });
 }
 
-/** Страница первого администратора. Открывается только на этом компьютере до обязательного входа. */
+/** Страница первого администратора. */
 export function renderBootstrap(error?: string): string {
-  return `<!DOCTYPE html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Первый администратор</title>
-</head>
-<body>
-  <h1>Первый администратор установки</h1>
-  <p>Учётная запись создаётся один раз на этом компьютере. Пароль не короче 8 знаков.</p>
-  ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
-  <form method="post" action="/bootstrap">
-    <label>Логин
-      <input name="login" autocomplete="username" required>
-    </label>
-    <label>Пароль
-      <input name="password" type="password" autocomplete="new-password" required>
-    </label>
-    <button type="submit" class="primary">Завести администратора</button>
-  </form>
-</body>
-</html>`;
+  return page("Первый администратор", `<section class="card sheet"><h1>Первый администратор установки</h1>
+    <p>Учётная запись создаётся один раз на этом компьютере. Пароль не короче 8 знаков.</p>
+    ${notice(error)}
+    <form method="post" action="/bootstrap">
+      <label>Логин<input name="login" autocomplete="username" required></label>
+      <label>Пароль<input name="password" type="password" autocomplete="new-password" required></label>
+      <button type="submit" class="primary">Завести администратора</button>
+    </form></section>`, "profile", { public: true, crumb: "Первый администратор" });
+}
+
+const ROLE_LABEL: Record<AccountRole, string> = { "администратор": "Администратор", "руководитель": "Руководитель", "исполнитель": "Исполнитель" };
+function accountDetails(account: AccountSummary): string {
+  return `<span>Роль: ${ROLE_LABEL[account.role]}</span> <span>Состояние: ${account.state === "действует" ? "Действует" : "Отключена"}</span> <span>Идентификатор исполнителя: <code>${escapeHtml(account.executorId)}</code></span>`;
 }
 
 /** Страница людей установки. Сверки пароля на странице нет. */
@@ -636,7 +627,7 @@ export function renderPeople(accounts: AccountSummary[], actor: EntranceActor, e
       : `<ul id="accounts">${accounts
           .map(
             (account) =>
-              `<li><span>${escapeHtml(account.login)}</span> <span>${escapeHtml(account.role)}</span> <span>${escapeHtml(account.state)}</span> <code>${escapeHtml(account.executorId)}</code></li>`,
+              `<li><a href="/people/account?login=${encodeURIComponent(account.login)}">${escapeHtml(account.login)}</a> ${accountDetails(account)}</li>`,
           )
           .join("")}</ul>`;
   const roles = (["администратор", "руководитель", "исполнитель"] as const)
@@ -668,30 +659,21 @@ export function renderPeople(accounts: AccountSummary[], actor: EntranceActor, e
         <button type="submit" class="primary">Завести</button>
       </form>
     </section>
-    <section class="card sheet">
-      <h2>Сменить пароль</h2>
-      <form method="post" action="/people/password">
-        <label>Логин
-          <input name="login" autocomplete="off" required>
-        </label>
-        <label>Новый пароль
-          <input name="password" type="password" autocomplete="new-password" required>
-        </label>
-        <button type="submit">Сменить пароль</button>
-      </form>
-    </section>
-    <section class="card sheet">
-      <h2>Отключить учётную запись</h2>
-      <form method="post" action="/people/disable">
-        <label>Логин
-          <input name="login" autocomplete="off" required>
-        </label>
-        <button type="submit" class="danger">Отключить</button>
-      </form>
-    </section>`,
+`,
     "profile",
     { crumb: "Люди", navCurrent: false, actor },
   );
+}
+
+export function renderAccount(account: AccountSummary, actor: EntranceActor, error?: string): string {
+  const login = escapeHtml(account.login);
+  const hidden = `<input type="hidden" name="login" value="${login}">`;
+  const roles = (["администратор", "руководитель", "исполнитель"] as const).map(role => `<option value="${role}"${role === account.role ? " selected" : ""}>${ROLE_LABEL[role]}</option>`).join("");
+  return page("Учётная запись", `<section class="card sheet"><h1>${login}</h1>${notice(error)}<p>${accountDetails(account)}</p>
+    <form method="post" action="/people/account/role">${hidden}<label>Роль<select name="role">${roles}</select></label><button type="submit">Сменить роль</button></form>
+    ${account.login === actor.login ? '<p><a href="/profile">Сменить свой пароль на профиле</a></p>' : `<form method="post" action="/people/account/password">${hidden}<label>Новый пароль<input type="password" name="password" autocomplete="new-password" required></label><button type="submit">Сменить пароль</button></form>`}
+    <form method="post" action="/people/account/${account.state === "действует" ? "disable" : "enable"}">${hidden}<button type="submit">${account.state === "действует" ? "Отключить" : "Включить"}</button></form>
+    </section>`, "profile", { actor, crumb: "Люди", navCurrent: false });
 }
 
 /**
@@ -837,7 +819,7 @@ function profileFields(profile: OwnerProfile): string {
 }
 
 /** Страница профиля. Запись уходит на `/profile` и возвращает на эту же страницу. */
-export function renderProfilePage(trainer: Trainer, actor?: EntranceActor): string {
+export function renderProfilePage(trainer: Trainer, actor?: EntranceActor, error?: string): string {
   const profile = trainer.readProfile(actor ? actor.executorId : undefined, actor) ?? {
     resume: "",
     portfolio: "",
@@ -846,7 +828,8 @@ export function renderProfilePage(trainer: Trainer, actor?: EntranceActor): stri
   return page(
     "Профиль",
     `${pageHeading("Профиль", { eyebrow: "Профиль", subtitle: actor ? "Резюме, портфолио и кейсы этой учётной записи." : "Резюме, портфолио и кейсы одни на владельца и общие для всех проектов." })}
-    <div class="card sheet">${profileFields(profile)}</div>`,
+    <div class="card sheet">${profileFields(profile)}</div>
+    ${actor ? `<section class="card sheet"><h2>Сменить пароль</h2>${notice(error)}<form method="post" action="/profile/password"><label>Новый пароль<input name="password" type="password" autocomplete="new-password" required></label><button type="submit">Сменить пароль</button></form></section>` : ""}`,
     "profile",
     { actor },
   );
@@ -1117,7 +1100,7 @@ function overviewHero(trainer: Trainer, actor?: EntranceActor): string {
     <p class="eyebrow">Следующий шаг</p>
     <h2>Заведите первый проект</h2>
     <p>Заказчик и проект записываются вместе.</p>
-    ${!actor || actor.role === "руководитель" ? '<button type="button" class="primary" data-open="new-customer">Новый проект</button>' : ""}
+    ${!actor || actor.role === "руководитель" || actor.role === "администратор" ? '<button type="button" class="primary" data-open="new-customer">Новый проект</button>' : ""}
   </section>`;
 }
 
@@ -1127,7 +1110,7 @@ export function renderOverview(trainer: Trainer, actor?: EntranceActor): string 
   const projects =
     cases.length === 0 ? "<p>Проектов пока нет.</p>" : cases.map((item) => projectCard(trainer, item, actor)).join("");
   const steps = overviewStepList(trainer, actor);
-  const canCreate = !actor || actor.role === "руководитель";
+  const canCreate = !actor || actor.role === "руководитель" || actor.role === "администратор";
   return page(
     "Обзор",
     `${pageHeading("Обзор", {
@@ -1197,7 +1180,7 @@ export function renderCases(
   deleted?: string,
   actor?: EntranceActor,
 ): string {
-  const canEdit = !actor || actor.role === "руководитель";
+  const canEdit = !actor || actor.role === "руководитель" || actor.role === "администратор";
   const customers = trainer.listCustomers(actor);
   const cases = trainer.listCases(actor);
   const items =
@@ -1438,7 +1421,7 @@ function preparationBlock(trainer: Trainer, item: CaseRecord, actor?: EntranceAc
               <button type="submit" name="act" value="dismiss">Снять</button>
             </form>`
           : entry.kind === "proposal"
-            ? !actor || actor.role === "руководитель"
+            ? !actor || actor.role === "руководитель" || actor.role === "администратор"
               ? `<form method="post" action="${escapeHtml(casePath(item.id, "/preparation"))}">
               <input type="hidden" name="entryId" value="${escapeHtml(entry.id)}">
               <button type="submit" name="act" value="accept">Принять правку</button>
@@ -1870,7 +1853,7 @@ export function renderCase(
   deleted?: string,
   actor?: EntranceActor,
 ): string {
-  const canEdit = !actor || actor.role === "руководитель";
+  const canEdit = !actor || actor.role === "руководитель" || actor.role === "администратор";
   const keys = trainer.listKeys(actor).filter((key) => !key.secretRemoved);
   const files = canEdit ? trainer.listSourceFiles(item.id, actor) : [];
   if (!canEdit) {
