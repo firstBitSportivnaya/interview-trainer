@@ -5858,6 +5858,9 @@ test("entrance pages share shell themes and accessible contrast", () => {
     assert.match(html, /\.error \{ color: var\(--error\); \}/);
     assert.match(html, /localStorage\.getItem\("theme"\) \|\| \(matchMedia\("\(prefers-color-scheme: dark\)"\)\.matches \? "dark" : "light"\)/);
     assert.match(html, /localStorage\.setItem\("theme", theme\)/);
+    assert.match(html, /let themeChoice = ""/);
+    assert.match(html, /if \(!themeChoice\) document\.documentElement\.dataset\.theme = event\.matches \? "dark" : "light"/);
+    assert.doesNotMatch(html, /addEventListener\("change", event => \{\s*try \{ if \(!localStorage\.getItem\("theme"\)\)/);
     for (const theme of ["light", "dark"] as const) {
       const tokens = themeTokens(html, theme);
       assert.ok(contrastRatio(tokens.ink, tokens.bg) >= 4.5);

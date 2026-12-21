@@ -1834,7 +1834,9 @@ export function openTrainer(
 
     /**
      * Назначает исполнителя на проект.
-     * Владельцу строка не нужна: он открывает любой свой проект. Повтор той же пары вторую строку не создаёт.
+     * В обычном запуске владельцу строка не нужна: он открывает любой свой проект.
+     * В режиме входа идентификатор `владелец` назначается как у любого исполнителя.
+     * Повтор той же пары вторую строку не создаёт.
      * Назначает владелец. Открытую сессию это не закрывает и не перенацеливает.
      */
     assignExecutor(draft: {
@@ -1861,7 +1863,7 @@ export function openTrainer(
       if (!caseExists(caseId)) {
         return { ok: false, reason: "missing" };
       }
-      if (executorId === OWNER_EXECUTOR_ID) {
+      if (!entranceMode && executorId === OWNER_EXECUTOR_ID) {
         return { ok: true };
       }
       if (entranceMode) {

@@ -180,6 +180,8 @@ test("владелец открывает сессию по своему про�
   assert.ok(openedSession.ok);
   assert.equal(openedSession.session.executorId, "владелец");
   assert.equal(openedSession.session.status, "open");
+  assert.deepEqual(trainer.assignExecutor({ executorId: "владелец", caseId: prepared.caseId }), { ok: true });
+  assert.deepEqual(trainer.listAssignments(prepared.caseId), []);
 });
 
 test("отзыв не трогает открытую сессию и закрывает следующее открытие", async () => {

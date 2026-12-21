@@ -430,6 +430,35 @@ test("исполнитель открывает сессию проекта то
   );
 });
 
+test("после перевода первого администратора в исполнители назначение на владельца открывает проект", () => {
+  const prepared = base();
+  const { trainer, admin, keyId, caseId, dossierId } = prepared;
+  const draft = { caseId, dossierId, side: "заказчик", character: "заказчик", role: "аналитик", keyId };
+  assert.deepEqual(
+    trainer.assignExecutor({ executorId: "владелец", caseId, actor: admin }),
+    { ok: false, reason: "missing" },
+  );
+  const secondAdminAccount = trainer.createAccount({
+    actor: admin,
+    login: "admin2",
+    password: "admin2pass",
+    role: "администратор",
+  });
+  assert.ok(secondAdminAccount.ok);
+  const secondAdmin = actorOf("admin2", "администратор", secondAdminAccount.account.executorId);
+  assert.deepEqual(trainer.changeRole({ actor: secondAdmin, login: "admin", role: "исполнитель" }), { ok: true });
+  const demoted = actorOf("admin", "исполнитель", "владелец");
+  assert.deepEqual(
+    trainer.openSession({ ...draft, executorId: "владелец", actor: demoted }),
+    { ok: false, reason: "assignment" },
+  );
+  assert.deepEqual(trainer.assignExecutor({ executorId: "владелец", caseId, actor: secondAdmin }), { ok: true });
+  assert.deepEqual(trainer.listAssignments(caseId, secondAdmin), [{ executorId: "владелец", caseId }]);
+  const opened = trainer.openSession({ ...draft, executorId: "владелец", actor: demoted });
+  assert.ok(opened.ok);
+  assert.equal(opened.session.executorId, "владелец");
+});
+
 test("исполнитель не меняет досье, проект и ключи, а служебный слой ему не отдаётся", async () => {
   const prepared = base();
   const { trainer, admin, leader, executor, keyId, caseId, dossierId } = prepared;

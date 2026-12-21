@@ -557,13 +557,19 @@ function page(
     </div>
   </div>
   <script>
+    let themeChoice = "";
+    try {
+      const stored = localStorage.getItem("theme");
+      if (stored === "light" || stored === "dark") themeChoice = stored;
+    } catch {}
     document.getElementById("theme-toggle")?.addEventListener("click", () => {
       const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
       document.documentElement.dataset.theme = theme;
+      themeChoice = theme;
       try { localStorage.setItem("theme", theme); } catch {}
     });
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", event => {
-      try { if (!localStorage.getItem("theme")) document.documentElement.dataset.theme = event.matches ? "dark" : "light"; } catch {}
+      if (!themeChoice) document.documentElement.dataset.theme = event.matches ? "dark" : "light";
     });
     for (const opener of document.querySelectorAll("[data-open]")) {
       opener.addEventListener("click", () => {
