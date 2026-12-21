@@ -29,6 +29,7 @@ import {
   type FinishSessionResult,
   foreignExecutor,
   disableAllowed,
+  roleChangeAllowed,
   isAccountRole,
   isAccountState,
   isDossierLayer,
@@ -874,7 +875,7 @@ export function openTrainer(
 
     /** Меняет пароль учётной записи. Короткий пароль прежний не меняет. */
     changePassword(draft: { actor?: EntranceActor; login: string; password: string }): ChangePasswordResult {
-      if (actorRefused(draft.actor, ["администратор"])) {
+      if (actorRefused(draft.actor) || (entranceMode && currentActor(draft.actor)?.role !== "администратор" && currentActor(draft.actor)?.login !== normalizedLogin(draft.login))) {
         return { ok: false, reason: "forbidden" };
       }
       const login = normalizedLogin(draft.login);
@@ -913,6 +914,24 @@ export function openTrainer(
           .prepare("UPDATE entrances SET ended = ? WHERE account_login = ? AND ended IS NULL")
           .run(ended, login);
       });
+      return { ok: true };
+    },
+
+    changeRole(draft: { actor?: EntranceActor; login: string; role: string }): DisableAccountResult | { ok: false; reason: "role" } {
+      if (actorRefused(draft.actor, ["администратор"])) return { ok: false, reason: "forbidden" };
+      const account = readAccount(normalizedLogin(draft.login));
+      if (!account) return { ok: false, reason: "missing" };
+      if (!isAccountRole(draft.role)) return { ok: false, reason: "role" };
+      if (!roleChangeAllowed(account.role, account.state, actingAdministrators(), draft.role)) return { ok: false, reason: "lastAdmin" };
+      database.prepare("UPDATE accounts SET role = ? WHERE login = ?").run(draft.role, account.login);
+      return { ok: true };
+    },
+
+    enableAccount(draft: { actor?: EntranceActor; login: string }): DisableAccountResult {
+      if (actorRefused(draft.actor, ["администратор"])) return { ok: false, reason: "forbidden" };
+      const account = readAccount(normalizedLogin(draft.login));
+      if (!account) return { ok: false, reason: "missing" };
+      database.prepare("UPDATE accounts SET state = 'действует' WHERE login = ?").run(account.login);
       return { ok: true };
     },
 
@@ -1199,7 +1218,7 @@ export function openTrainer(
       executorId?: string;
       actor?: EntranceActor;
     }): SaveCaseResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1237,7 +1256,7 @@ export function openTrainer(
       executorId?: string;
       actor?: EntranceActor;
     }): SaveCaseResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1317,7 +1336,7 @@ export function openTrainer(
      * Заказчика с проектами удалить нельзя. Удаляет владелец.
      */
     deleteCustomer(draft: { customerId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1343,7 +1362,7 @@ export function openTrainer(
      * Удаляет владелец.
      */
     deleteCase(draft: { caseId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1377,7 +1396,7 @@ export function openTrainer(
      * Другие поля проекта и досье не меняет. Неизвестного проекта нет.
      */
     setPortfolioSent(caseId: string, sent: boolean, actor?: EntranceActor): SetPortfolioSentResult {
-      if (actorRefused(actor, ["руководитель"])) {
+      if (actorRefused(actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       const id = caseId.trim();
@@ -1444,7 +1463,7 @@ export function openTrainer(
       executorId?: string;
       actor?: EntranceActor;
     }): AddSourceFileResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1526,7 +1545,7 @@ export function openTrainer(
      * Удаляет владелец.
      */
     deleteSourceFile(draft: { fileId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1549,7 +1568,7 @@ export function openTrainer(
      * Слой не назначает и абзац не сочиняет: в черновик такая запись не входит.
      */
     noteUnreadFile(draft: { caseId: string; name: string; executorId?: string; actor?: EntranceActor }): NoteUnreadFileResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1596,7 +1615,7 @@ export function openTrainer(
       draft: { caseId: string; keyId: string; actor?: EntranceActor } & DossierLayers,
       onText?: (received: number) => void,
     ): Promise<DraftDossierResult> {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       const caseId = draft.caseId.trim();
@@ -1692,7 +1711,7 @@ export function openTrainer(
       executorId?: string;
       actor?: EntranceActor;
     }): ApproveDossierResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1788,7 +1807,7 @@ export function openTrainer(
      * Удаляет владелец.
      */
     deleteDossier(draft: { dossierId: string; executorId?: string; actor?: EntranceActor }): DeleteRecordResult {
-      if (actorRefused(draft.actor, ["руководитель"])) {
+      if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
         return { ok: false, reason: "forbidden" };
       }
       if (!entranceMode && foreignExecutor(draft.executorId)) {
@@ -1815,7 +1834,9 @@ export function openTrainer(
 
     /**
      * Назначает исполнителя на проект.
-     * Владельцу строка не нужна: он открывает любой свой проект. Повтор той же пары вторую строку не создаёт.
+     * В обычном запуске владельцу строка не нужна: он открывает любой свой проект.
+     * В режиме входа идентификатор `владелец` назначается как у любого исполнителя.
+     * Повтор той же пары вторую строку не создаёт.
      * Назначает владелец. Открытую сессию это не закрывает и не перенацеливает.
      */
     assignExecutor(draft: {
@@ -1825,7 +1846,7 @@ export function openTrainer(
       actor?: EntranceActor;
     }): AssignExecutorResult {
       if (entranceMode) {
-        if (actorRefused(draft.actor, ["руководитель"])) {
+        if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
           return { ok: false, reason: "forbidden" };
         }
       } else {
@@ -1842,7 +1863,7 @@ export function openTrainer(
       if (!caseExists(caseId)) {
         return { ok: false, reason: "missing" };
       }
-      if (executorId === OWNER_EXECUTOR_ID) {
+      if (!entranceMode && executorId === OWNER_EXECUTOR_ID) {
         return { ok: true };
       }
       if (entranceMode) {
@@ -1873,7 +1894,7 @@ export function openTrainer(
       actor?: EntranceActor;
     }): RevokeAssignmentResult {
       if (entranceMode) {
-        if (actorRefused(draft.actor, ["руководитель"])) {
+        if (actorRefused(draft.actor, ["администратор", "руководитель"])) {
           return { ok: false, reason: "forbidden" };
         }
       } else {
@@ -2461,7 +2482,7 @@ ${text}`;
       }
       if (entranceMode) {
         const current = currentActor(actor);
-        if (!current || current.role !== "руководитель" || entry.executorId !== current.executorId) {
+        if (!current || (current.role !== "руководитель" && current.role !== "администратор") || entry.executorId !== current.executorId) {
           return { ok: false, reason: "forbidden" };
         }
       }

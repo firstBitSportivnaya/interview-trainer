@@ -31,6 +31,7 @@ import {
   renderLogin,
   renderOverview,
   renderPeople,
+  renderAccount,
   renderProfilePage,
   renderReviewIndex,
   renderRoles,
@@ -729,8 +730,8 @@ function showReviews(trainer: Trainer, response: ServerResponse, _url: URL, acto
   sendHtml(response, renderReviewIndex(trainer, actor));
 }
 
-function showProfile(trainer: Trainer, response: ServerResponse, _url: URL, actor?: EntranceActor): void {
-  sendHtml(response, renderProfilePage(trainer, actor));
+function showProfile(trainer: Trainer, response: ServerResponse, url: URL, actor?: EntranceActor): void {
+  sendHtml(response, renderProfilePage(trainer, actor, knownAccountError(url.searchParams.get("error"))));
 }
 
 function showCase(
@@ -1469,6 +1470,12 @@ function handleGet(
   actor: EntranceActor | undefined,
   config: ChannelConfig,
 ): void {
+  if (config.entrance && url.pathname === "/people/account") {
+    if (!actor || actor.role !== "администратор") return refuse(request, response, 403);
+    const account = trainer.listAccounts(actor).find(item => item.login === url.searchParams.get("login"));
+    if (!account) return refuse(request, response, 404);
+    return sendHtml(response, renderAccount(account, actor, knownAccountError(url.searchParams.get("error"))));
+  }
   if (config.entrance && url.pathname === "/people") {
     if (!actor || actor.role !== "администратор") {
       return refuse(request, response, 403);
@@ -1538,7 +1545,7 @@ const sessionForms: Record<SessionAction, ScopedFormHandler> = {
 
 const ALL_ACCOUNT_ROLES: readonly AccountRole[] = ["администратор", "руководитель", "исполнитель"];
 const ADMIN_ONLY: readonly AccountRole[] = ["администратор"];
-const LEADER_ONLY: readonly AccountRole[] = ["руководитель"];
+const LEADER_ONLY: readonly AccountRole[] = ["администратор", "руководитель"];
 
 function postAllowedRoles(pathname: string, target: ReturnType<typeof caseTarget>): readonly AccountRole[] | undefined {
   if (
@@ -1547,12 +1554,13 @@ function postAllowedRoles(pathname: string, target: ReturnType<typeof caseTarget
     pathname === "/keys/delete" ||
     pathname === "/roles" ||
     pathname === "/people" ||
+    pathname.startsWith("/people/account/") ||
     pathname === "/people/password" ||
     pathname === "/people/disable"
   ) {
     return ADMIN_ONLY;
   }
-  if (pathname === "/profile" || pathname === "/sessions/role") {
+  if (pathname === "/profile" || pathname === "/profile/password" || pathname === "/sessions/role") {
     return ALL_ACCOUNT_ROLES;
   }
   if (pathname === "/customers" || pathname === "/customers/delete" || pathname === "/cases") {
@@ -1605,7 +1613,9 @@ async function handlePost(
           pathname === "/keys/delete" ||
           pathname === "/people" ||
           pathname === "/people/password" ||
-          pathname === "/people/disable"
+          pathname === "/people/disable" ||
+          pathname === "/people/account/password" ||
+          pathname === "/profile/password"
         ? KEY_BODY_LIMIT
         : TEXT_BODY_LIMIT;
   let raw: Buffer;
@@ -1627,6 +1637,33 @@ async function handlePost(
   const fields = new URLSearchParams(raw.toString("utf8"));
 
   if (config.entrance && actor) {
+    if (pathname === "/profile/password" || pathname === "/people/account/password" || pathname === "/people/password") {
+      const login = pathname === "/profile/password" ? actor.login : (fields.get("login") ?? "").trim();
+      const encoded = new URLSearchParams({ login, password: fields.get("password") ?? "" }).toString();
+      if (Buffer.byteLength(encoded) > KEY_BODY_LIMIT) {
+        response.writeHead(413); response.end(); return;
+      }
+    }
+    if (["/people/account/role", "/people/account/password", "/people/account/disable", "/people/account/enable"].includes(pathname)) {
+      const login = (fields.get("login") ?? "").trim();
+      const result = pathname.endsWith("/role") ? trainer.changeRole({ actor, login, role: fields.get("role") ?? "" })
+        : pathname.endsWith("/password") ? trainer.changePassword({ actor, login, password: fields.get("password") ?? "" })
+        : pathname.endsWith("/disable") ? trainer.disableAccount({ actor, login }) : trainer.enableAccount({ actor, login });
+      if (result.ok && login === actor.login) {
+        if (pathname.endsWith("/disable")) {
+          const token = entranceToken(request);
+          if (token) trainer.endEntrance(token);
+          response.writeHead(303, { location: "/login", "set-cookie": clearedEntranceCookie(config.tls) });
+          response.end(); return;
+        }
+        if (pathname.endsWith("/role") && fields.get("role") !== "администратор") return redirect(response, "/profile");
+      }
+      return redirect(response, `/people/account?login=${encodeURIComponent(login)}${result.ok ? "" : `&error=${result.reason}`}`);
+    }
+    if (pathname === "/profile/password") {
+      const changed = trainer.changePassword({ actor, login: actor.login, password: fields.get("password") ?? "" });
+      return redirect(response, changed.ok ? "/profile" : `/profile?error=${changed.reason}`);
+    }
     if (pathname === "/people") {
       return savePersonForm(trainer, response, fields, actor);
     }
